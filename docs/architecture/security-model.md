@@ -165,6 +165,47 @@ The terminal parses OSC sequences from the PTY byte stream:
 
 The agent detector (`src-tauri/src/modules/pty/agent_detect.rs`) is armed by `OSC 133;C;<cmd>` or by a self-armed marker and emits `tarex:agent-signal` events. It is driven **only by OSC sequences**, never by raw output, so a repainting TUI never flaps.
 
+## Security audit trail
+
+`src-tauri/src/modules/audit.rs` appends JSONL to `audit.log` in the app data
+directory and rotates it to `audit.1.log` at 4 MB. It records:
+
+- `tool-approval` allowed/denied, written by the chat approval card through
+  `audit_record`, naming the tool and approval id but never its arguments.
+- `agent-gate` denials: an inactive agent session token, or a mutation blocked
+  by native plan mode.
+- `process-control` allowed/denied for end task, force kill, suspend and resume,
+  including the protection reason for a refusal.
+- `dev-workspace` prepare, build, launch and reset.
+
+Every detail passes `redact` first: values behind `api_key`, `token`, `secret`,
+`password`, `authorization`, `cookie` and `private_key` keys, `Bearer` schemes,
+provider key prefixes (`sk-`, `ghp_`, `xoxb-`, `AKIA`, ...), and long opaque
+tokens are replaced with `[redacted]`, then the line is truncated. File contents
+are never recorded. `audit_tail` reads at most 200 entries and skips malformed
+lines; it never writes. A missing data directory disables recording instead of
+failing the user action.
+
+## Development instance isolation
+
+`src-tauri/src/modules/dev_workspace.rs` builds and launches a separate Tarex
+instance. Isolation is structural, not a UI toggle:
+
+- The dev build config (`development/tauri.dev.conf.json`) sets identifier
+  `io.github.kishir298.tarex-ui.dev`, product name `Tarex UI Development`, no
+  updater artifacts and an empty updater endpoint list, so a development build
+  can neither receive nor publish the stable update channel.
+- `CARGO_TARGET_DIR` points at `development/target`, so the stable build output
+  is never overwritten.
+- The launcher sets `TAREX_DATA_DIR=development/data` and
+  `TAREX_SECRET_SERVICE=tarex-ai-dev`. `secrets.rs` maps the renderer's
+  `tarex-ai` service to `tarex-ai-dev` only when that environment variable is
+  set, so development credentials never read or overwrite stable entries.
+- `dev_workspace_reset` refuses any path that is not the `development`
+  directory directly under the app data root.
+- There is no publish command: committing, tagging and releasing remain manual,
+  authorized actions outside this module.
+
 ## Invariants
 
 - The deny-list in `security.ts` applies on both read and write. Never bypass it.

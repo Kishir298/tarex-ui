@@ -29,7 +29,23 @@ const LEGACY_KEYRING_SERVICE: &str = "terax-ai";
 /// service name, so without it a compromised webview could read other
 /// applications' credential entries.
 const KEYRING_SERVICE: &str = "tarex-ai";
-const ALLOWED_SERVICES: &[&str] = &[KEYRING_SERVICE];
+/// A development instance keeps its own credential entries. It opts in through
+/// the environment its launcher sets, so the renderer still addresses the same
+/// `tarex-ai` name and the stable entries are never read or overwritten.
+const DEV_KEYRING_SERVICE: &str = "tarex-ai-dev";
+const ALLOWED_SERVICES: &[&str] = &[KEYRING_SERVICE, DEV_KEYRING_SERVICE];
+
+fn in_dev_instance() -> bool {
+    std::env::var("TAREX_SECRET_SERVICE").as_deref() == Ok(DEV_KEYRING_SERVICE)
+}
+
+fn resolve_service(service: String) -> String {
+    if in_dev_instance() && service == KEYRING_SERVICE {
+        DEV_KEYRING_SERVICE.to_owned()
+    } else {
+        service
+    }
+}
 const KEYRING_ACCOUNTS: &[&str] = &[
     "openai-api-key",
     "anthropic-api-key",
@@ -309,6 +325,7 @@ pub async fn secrets_get(
     service: String,
     account: String,
 ) -> Result<Option<String>, String> {
+    let service = resolve_service(service);
     validate_credentials(&service, &account)?;
     #[cfg(target_os = "linux")]
     {
@@ -336,6 +353,7 @@ pub async fn secrets_set(
     account: String,
     password: String,
 ) -> Result<(), String> {
+    let service = resolve_service(service);
     validate_credentials(&service, &account)?;
     #[cfg(target_os = "linux")]
     {
@@ -364,6 +382,7 @@ pub async fn secrets_delete(
     service: String,
     account: String,
 ) -> Result<(), String> {
+    let service = resolve_service(service);
     validate_credentials(&service, &account)?;
     #[cfg(target_os = "linux")]
     {

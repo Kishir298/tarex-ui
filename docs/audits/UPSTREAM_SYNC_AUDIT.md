@@ -75,6 +75,19 @@ Last updated: 2026-11-19
   2026-12-04; a future upstream merge must not clobber any of these — see
   `TAREX_SECURITY_AUDIT.md` for what each one protects.
 
+## Divergence added 2026-12-08
+
+- Editor highlighting: `pnpm-workspace.yaml` pins `@lezer/highlight` to one
+  version. Upstream resolves two copies, which makes TS/JS token tags
+  unmatchable by any theme. Keep the override on every upstream merge.
+- Task Manager: process classification and grouping in
+  `src/modules/system/model.ts`, group rows and group termination in
+  `SystemMonitor.tsx`, 1 s/3 s polling split, memoized rows.
+- Security trail: `src-tauri/src/modules/audit.rs` and its call sites.
+- Development workspace: `src-tauri/src/modules/dev_workspace.rs`, the
+  `TAREX_SECRET_SERVICE` keychain split in `secrets.rs`, `TAREX_DATA_DIR` in
+  `shared_storage.rs`, and Settings > Development.
+
 ## Audit findings
 
 1. **Stale WASM artifacts** (fixed): the rebrand renamed the marker in Zig

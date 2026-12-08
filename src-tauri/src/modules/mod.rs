@@ -5,6 +5,7 @@ pub mod app_menu;
 pub mod audit;
 pub mod control;
 pub mod dashboard;
+pub mod dev_workspace;
 pub mod dialog;
 pub mod fs;
 pub mod git;

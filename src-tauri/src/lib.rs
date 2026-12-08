@@ -321,6 +321,7 @@ pub fn run() {
         .manage(modules::system_monitor::SystemMonitorState::default())
         .manage(modules::terminal_clipboard::TerminalClipboardState::default())
         .manage(modules::process_control::ProcessControlState::default())
+        .manage(modules::dev_workspace::DevWorkspaceState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
         .manage(shell::ShellState::default())
@@ -344,6 +345,11 @@ pub fn run() {
             updater_supported,
             modules::audit::audit_record,
             modules::audit::audit_tail,
+            modules::dev_workspace::dev_workspace_status,
+            modules::dev_workspace::dev_workspace_prepare,
+            modules::dev_workspace::dev_workspace_build,
+            modules::dev_workspace::dev_workspace_launch,
+            modules::dev_workspace::dev_workspace_reset,
             modules::terminal_clipboard::terminal_clipboard_read,
             modules::shared_storage::shared_storage_paths,
             modules::shared_storage::imported_commands_read,

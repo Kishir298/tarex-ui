@@ -53,7 +53,10 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
   - `src/modules/desktop/` telemetry, processes, files, activity, project rail.
   - `src/modules/system/` Task Manager telemetry, process table, and actions.
   - `src/modules/terminal/` Ghostty-based terminal.
-  - `src/modules/editor/` CodeMirror editor and LSP integration.
+  - `src/modules/editor/` CodeMirror editor and LSP integration. Exactly one
+    `@lezer/highlight` instance must exist in the dependency graph
+    (`pnpm-workspace.yaml` pins 1.2.5): a second copy registers grammar tags that
+    no theme can match, which silently removes TS/JS token colour.
   - `src/settings/` settings window and sections.
   - `src/styles/` Tarex UI CSS.
 - Native: `src-tauri/src/`
@@ -66,7 +69,13 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
   - `modules/process_control.rs` process actions.
   - `modules/dashboard.rs` system snapshot.
   - `modules/system_monitor.rs` Task Manager snapshot, process list, efficiency mode, and new-task launch.
-  - `modules/secrets.rs` keychain/file secret storage.
+  - `modules/secrets.rs` keychain/file secret storage. A development instance
+    (see `TAREX_SECRET_SERVICE`) uses the separate `tarex-ai-dev` service.
+  - `modules/audit.rs` append-only JSONL security trail (approvals, denials,
+    process control, development workspace) with credential redaction.
+  - `modules/dev_workspace.rs` isolated development instance: own identifier,
+    data root, keychain service and build target; build/launch/reset only, no
+    publish.
   - `modules/lsp/` language-server sessions.
   - `modules/control.rs` CLI control server.
   - `modules/agent.rs` agent notification hooks.
@@ -122,6 +131,17 @@ Compatibility shims are allowed only where needed for existing agent hooks or CL
 - Resume suspended processes on app exit.
 - Efficiency Mode lowers Tarex's own priority and reduces its own background work. Do not claim system-wide throttling. The native priority set is best-effort: macOS cannot raise nice back without privileges, so normal priority returns on the next start; the Settings toggle surfaces any OS refusal instead of hiding it.
 - Hardware info is best-effort and must show “Unavailable” rather than invented values.
+- Task Manager classification and grouping are pure functions in
+  `src/modules/system/model.ts`. Classification never depends on a visible
+  window: active means an active application or at least 0.5% CPU. Group
+  identity is the `.app` bundle (macOS) or the canonical executable path, never
+  the display name; a process without an executable path is its own group.
+  Group termination sends one graceful `control_process` per member, so native
+  protection still applies per PID.
+- Task Manager polling targets: 1 s summary and 1 s processes while the process
+  table is visible, 3 s processes while another view is visible, 6 s in
+  Efficiency Mode, and no timers while the panel is closed or the window is
+  hidden. Keep the two timers separate and keep process rows memoized by value.
 
 ## VPN
 

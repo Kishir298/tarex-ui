@@ -266,6 +266,83 @@ there.
 - [ ] Windows and Linux installers not installed or launched on real hardware;
       the macOS bundle was inspected, not launched
 
+## Phase 10 — Audit, security trail, highlighting, Task Manager and development workspace (2026-12-08)
+
+Audit report: `docs/audits/MILESTONE_2026-12-08.md`. Baseline before any
+change on `main` at `dfa80bd`: typecheck pass, lint exit 0 with 88 warnings and
+1 info, 196 frontend test files / 1415 tests pass, `cargo check` pass,
+`cargo test` 479 pass / 0 fail / 1 ignored.
+
+### Editor syntax highlighting (root cause found and fixed)
+
+- [x] Confirmed the real defect: `@lezer/javascript@1.5.4` resolved
+      `@lezer/highlight@1.2.5` while themes and `@codemirror/language` used
+      `1.2.3`. Grammar tags and theme tags came from different module
+      instances, so TS/JS token classes never matched a theme colour.
+      Reproduced by parsing TypeScript with `classHighlighter`: zero tokens.
+- [x] Pinned one instance in `pnpm-workspace.yaml`
+      (`@lezer/highlight: 1.2.5`) and regenerated `pnpm-lock.yaml`; the second
+      copy is gone and TS/JS tokens appear.
+- [x] Added `syntaxHighlighting(defaultHighlightStyle, { fallback: true })` so a
+      tag the active theme does not map still renders with a colour.
+- [x] `src/modules/editor/lib/highlighting.test.ts`: 13 cases asserting real
+      token classes for TypeScript, JavaScript, Python, Rust, C, C++, HTML, CSS,
+      JSON, Markdown and YAML, plus unknown-extension and cache behaviour.
+
+### Task Manager classification, grouping and cost
+
+- [x] `model.ts` classification (system, service, active application,
+      background application, background process, suspended), All/Active/
+      Background buckets, grouping by `.app` bundle or executable path,
+      aggregate CPU/memory/GPU, main-process selection, protected counts, group
+      sorting.
+- [x] Process view: bucket tabs, GROUPS/FLAT toggle, expandable MAIN/CHILD rows,
+      group context menu, group end-task confirmation that skips protected
+      members.
+- [x] Polling: summary 1 s (5 s efficiency), processes 1 s when the table is
+      visible, 3 s when another view is visible, 6 s in Efficiency Mode, no
+      timers when the panel is closed or the window is hidden. Summary and
+      process timers are independent.
+- [x] Process rows memoized by value; handlers hoisted so rows do not repaint on
+      every sample.
+- [x] Benchmark (`src/modules/system/model.bench.ts`, 600 processes, macOS):
+      flat sort 0.0999 ms, filter + group + sort 0.6392 ms per sample. App-level
+      CPU/RSS was not measured; see the audit report.
+
+### Security trail
+
+- [x] `modules/audit.rs`: JSONL log, 4 MB rotation, 200-entry bounded tail,
+      credential redaction with tests, `audit_record` / `audit_tail` commands.
+- [x] Wired: AI tool approval decisions (renderer), agent plan-mode and token
+      denials, process control allowed/denied, development workspace actions.
+
+### Development workspace
+
+- [x] `modules/dev_workspace.rs`: prepare (validated source, own identifier and
+      config, no updater channel), build (own `CARGO_TARGET_DIR`, streamed log),
+      launch (own `TAREX_DATA_DIR`, `TAREX_SECRET_SERVICE`), reset (guarded to
+      the development root). No publish or git command exists.
+- [x] `secrets.rs` maps the stable service to `tarex-ai-dev` only inside a
+      development instance.
+- [x] Settings > Development: source path, prepare, build, launch, reset, live
+      log tail and the resolved paths.
+
+### Verification (2026-12-08, macOS)
+
+- `pnpm check-types`: pass
+- `pnpm lint`: exit 0, 88 warnings + 1 info (unchanged)
+- `pnpm test`: 197 files, 1441 tests passed
+- `cargo check --locked`: pass
+- `cargo test --locked`: 491 passed, 0 failed, 1 ignored (baseline 479)
+- `cargo clippy --all-targets --locked -- -D warnings`: pass
+- `cargo fmt --check`: pass
+- `pnpm build`, `pnpm size`, release checks 3/3: pass
+- Development workspace: a real `tauri build --config` run with the dev config
+  produced `debug/tarex-ui` in a separate target directory, and that binary was
+  launched with `TAREX_DATA_DIR` and `TAREX_SECRET_SERVICE`, creating its own
+  data root while the stable install was untouched. The Settings buttons were
+  not clicked through in the GUI.
+
 ## Known issues / follow-ups
 
 - `pnpm audit --prod` is clean (`3b57d7f`). CI now fails on a high-severity
@@ -292,3 +369,21 @@ there.
 - Releases are manual (`workflow_dispatch`) and default to `dry_run`.
 - Windows installers are unsigned and macOS bundles are unnotarized until the
   external signing credentials are configured.
+- Task Manager application CPU and RSS were not measured. Only the frontend
+  per-sample cost is benchmarked (0.64 ms for 600 processes); no app-level
+  speedup is claimed.
+- Process classification is heuristic: bundle or executable path plus measured
+  CPU. It never reads window ownership, so "Active" means "doing work", not
+  "the window you are looking at".
+- The audit log is written and readable through `audit_tail`, but it has no
+  viewer UI, and signal failures after a successful protection check are not
+  recorded.
+- Settings > Development is type-checked and its native commands are tested,
+  but the buttons were not clicked through in the GUI. The build and launch
+  paths were verified from the command line instead.
+- A development instance runs the same first-launch legacy importer against its
+  own data root, so it can import legacy Terex/Terax settings. It never reads
+  or writes the stable Tarex data root.
+- Windows and Linux were not executed for this milestone: classification,
+  grouping, the keychain split and the launch path are covered by CI compilation
+  only.

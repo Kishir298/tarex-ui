@@ -35,7 +35,7 @@ One tab per subsystem, plus the process table:
 | Storage | Aggregate read/write throughput graphs, then per-device capacity, live throughput, cumulative counters, filesystem, kind, and removability. |
 | Network | Aggregate download/upload graphs, then per-interface rates, cumulative totals, link speed, MAC address, and operational state. |
 | Sensors | Every thermal component the OS labels, with max and critical thresholds, plus power, fan, and voltage rows that stay Unavailable. |
-| Processes | Process table with filtering, sorting, row details, per-process CPU, memory and GPU usage, end task, force kill, and efficiency mode. |
+| Processes | Grouped process table with All/Active/Background classification, filtering, sorting, expandable groups, per-process CPU, memory and GPU usage, end task, force kill, group end task, and efficiency mode. |
 
 A metric that an OS does not report renders "Unavailable" with the reason in
 its tooltip; a genuine zero still renders as 0%.
@@ -92,9 +92,51 @@ counter that moves backwards (a remounted volume) yields `null` instead of a
 negative rate. This derivation runs on the frontend so it is unit-testable
 without a Rust toolchain.
 
+## Process classification and grouping
+
+`model.ts` classifies each process from metadata the native snapshot already
+reports, never from whether a window is visible:
+
+| Class | Rule |
+| --- | --- |
+| Suspended | Status is `Stopped` or `Suspended`. |
+| System process | Kernel threads (`[kworker/0:1]`), `kernel_task`, `kthreadd`, `System Idle Process`, or a system path whose parent is PID 0/1. |
+| System service | A known daemon name (`launchd`, `systemd`, `svchost.exe`, `lsass.exe`, `dbus-daemon`, ...) or a system path with a real parent. |
+| Active application | Application executable or `.app` bundle at or above 0.5% CPU. |
+| Background application | Application executable or `.app` bundle below that threshold. |
+| Background process | Anything else below the threshold. |
+
+The All / Active / Background tabs use one predicate: `Active` means the process
+is an active application or is using at least 0.5% CPU. A windowless worker at
+7.5% CPU is therefore active, and an idle app is background, which is the
+honest reading of measured work rather than a guess about window ownership.
+
+Groups use executable identity, never the display name:
+
+- macOS: the enclosing `.app` bundle, so Chrome, Discord and other Electron
+  helpers collapse under one row even though their executables differ.
+- Windows and Linux: the canonical executable path.
+- No executable path: the process is its own group, so two unrelated `node`
+  processes never merge.
+
+The oldest member is the main process (helpers start after their parent). A
+group shows aggregate CPU, memory and reported GPU, the main PID, status, owner
+and uptime, and expands to numbered MAIN/CHILD rows. Group termination sends one
+graceful request per member through `control_process`, so the native protection
+policy still decides each PID; protected members are skipped and counted, and
+force kill stays a per-process action.
+
 ## Sampling and memory
 
-- Summary: every 2 s; 5 s with Efficiency Mode. Processes: every 2.5 s / 6 s.
+- Summary: every 1 s; 5 s with Efficiency Mode. Processes: every 1 s while the
+  process table is the visible view, every 3 s while another view is visible
+  (overview, CPU, memory, ...), 6 s with Efficiency Mode, and no timer at all
+  when the panel is closed or the window is hidden.
+- The two samples run on separate timers, so switching views restarts only the
+  process timer and never re-creates the summary or GPU path.
+- Process rows are memoized by value (PID, start time, CPU, memory, GPU, status,
+  owner, name, uptime), so an unchanged row does not repaint when a new array
+  arrives.
 - Rust also rate-limits GPU enumeration to 3 s, disks to 5 s, thermal
   components to 10 s, and user-name resolution to 60 s.
 - Sampling stops when the window is hidden or occluded.
@@ -132,12 +174,32 @@ action, not something an AI tool can call.
   the snapshot maps failures to `null` values (uptime to 0) instead of
   inventing text.
 
+## Per-sample cost
+
+`src/modules/system/model.bench.ts` reproduces the frontend work for a 600
+process machine (`pnpm exec vitest bench src/modules/system/model.bench.ts --run`).
+Measured on macOS, 2026-12-08:
+
+| Work | Mean per sample |
+| --- | --- |
+| Flat sort (previous table) | 0.0999 ms |
+| Filter, group and sort (current table) | 0.6392 ms |
+| Group only | 0.6092 ms |
+
+The grouped table costs about 0.64 ms per sample, so roughly 0.6 ms per second
+at the 1 s target: below 0.1% of one core. Grouping is the price of the
+classification and grouping features and is paid once per sample, not per row.
+The benchmark is frontend-only; application CPU and RSS were not measured in
+this session because that needs the GUI build running with a sampling tool.
+
 ## Verification
 
 Frontend: `src/modules/system/model.test.ts` covers sorting, filtering, argument
 parsing, capability notes, Unavailable formatting, reported-value aggregation,
-and the disk throughput tracker (first sample, unchanged counters, changed
-counters, counter reset, removed device).
+the disk throughput tracker (first sample, unchanged counters, changed
+counters, counter reset, removed device), process classification, bucket
+filtering, grouping identity and aggregation, group sorting, and the polling
+targets.
 
 Results on the development workstation (Windows, 2026-12-03): `pnpm check-types`
 passes, `pnpm test` passes 1379 tests across 192 files with 1 test skipped,

@@ -26,22 +26,36 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   bytes,
   capabilityNotes,
+  classifyProcess,
   diskKey,
   duration,
+  filterProcesses,
   gpuLabel,
+  groupProcesses,
   linkSpeed,
   parseArguments,
   percent,
-  processMatches,
+  processClassLabel,
   rate,
   ratio,
+  sortGroups,
   sortProcesses,
   type DiskRates,
+  type ProcessBucket,
+  type ProcessGroup,
   type ProcessInfo,
   type ProcessSortKey,
   type SortDirection,
@@ -68,6 +82,12 @@ const COLUMNS: { key: ProcessSortKey; label: string }[] = [
   { key: "runTime", label: "UPTIME" },
 ];
 
+const BUCKETS: { id: ProcessBucket; label: string }[] = [
+  { id: "all", label: "ALL PROCESSES" },
+  { id: "active", label: "ACTIVE" },
+  { id: "background", label: "BACKGROUND" },
+];
+
 const VIEWS: { id: TaskViewId; label: string }[] = [
   { id: "overview", label: "OVERVIEW" },
   { id: "cpu", label: "CPU" },
@@ -84,15 +104,23 @@ const NO_NATIVE_METRIC =
   "The native telemetry does not expose this metric on any supported platform yet.";
 
 export function SystemMonitor(props: Props) {
-  const monitor = useSystemMonitor(true);
+  const [view, setView] = useState<TaskViewId>("overview");
+  const monitor = useSystemMonitor(true, { processVisible: view === "processes" });
   const { summary, processes, history, diskRates, error, refresh } = monitor;
   const closeButton = useRef<HTMLButtonElement>(null);
-  const [view, setView] = useState<TaskViewId>("overview");
   const [query, setQuery] = useState("");
+  const [bucket, setBucket] = useState<ProcessBucket>("all");
+  const [grouped, setGrouped] = useState(true);
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [sortKey, setSortKey] = useState<ProcessSortKey>("cpu");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [busyPid, setBusyPid] = useState<number | null>(null);
+  const [busyGroup, setBusyGroup] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const [killing, setKilling] = useState<ProcessInfo | null>(null);
+  const [endingGroup, setEndingGroup] = useState<ProcessGroup | null>(null);
   const [efficientPids, setEfficientPids] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
@@ -106,15 +134,29 @@ export function SystemMonitor(props: Props) {
     closeButton.current?.focus();
   }, []);
 
-  const visible = useMemo(
-    () =>
-      sortProcesses(
-        processes.filter((process) => processMatches(process, query)),
-        sortKey,
-        sortDirection,
-      ),
-    [processes, query, sortKey, sortDirection],
+  const filtered = useMemo(
+    () => filterProcesses(processes, query, bucket),
+    [processes, query, bucket],
   );
+
+  const groups = useMemo(
+    () => sortGroups(groupProcesses(filtered), sortKey, sortDirection),
+    [filtered, sortKey, sortDirection],
+  );
+
+  const visible = useMemo(
+    () => sortProcesses(filtered, sortKey, sortDirection),
+    [filtered, sortKey, sortDirection],
+  );
+
+  const toggleGroup = useCallback((id: string) => {
+    setExpandedGroups((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   const changeSort = (key: ProcessSortKey) => {
     if (key === sortKey) {
@@ -129,7 +171,8 @@ export function SystemMonitor(props: Props) {
 
   const control = useCallback(
     async (process: ProcessInfo, action: ControlAction) => {
-      if (busyPid !== null) return;
+      if (busyRef.current) return;
+      busyRef.current = true;
       setBusyPid(process.pid);
       try {
         await invoke("control_process", {
@@ -147,15 +190,70 @@ export function SystemMonitor(props: Props) {
       } catch (cause) {
         toast.error(String(cause));
       } finally {
+        busyRef.current = false;
         setBusyPid(null);
       }
     },
-    [busyPid, refresh],
+    [refresh],
+  );
+
+  const endTask = useCallback(
+    (process: ProcessInfo) => {
+      void control(process, "terminate");
+    },
+    [control],
+  );
+
+  /**
+   * Group termination is one graceful request per member, so the native
+   * protection policy still decides each PID. Force kill stays a per-process
+   * action by design.
+   */
+  const controlGroup = useCallback(
+    async (group: ProcessGroup) => {
+      if (busyRef.current) return;
+      const targets = group.members.filter((member) => member.started !== 0);
+      if (targets.length === 0) {
+        toast.error("Every process in this group is protected.");
+        setEndingGroup(null);
+        return;
+      }
+      busyRef.current = true;
+      setBusyGroup(group.id);
+      let asked = 0;
+      let firstFailure = "";
+      for (const member of targets) {
+        try {
+          await invoke("control_process", {
+            pid: member.pid,
+            started: member.started,
+            action: "terminate",
+          });
+          asked += 1;
+        } catch (cause) {
+          firstFailure ||= `${member.name} (${member.pid}): ${String(cause)}`;
+        }
+      }
+      busyRef.current = false;
+      setBusyGroup(null);
+      setEndingGroup(null);
+      if (firstFailure) {
+        toast.warning(
+          `Asked ${asked} of ${targets.length} ${group.label} processes to close. ${firstFailure}`,
+        );
+      } else {
+        toast.success(
+          `Asked ${asked} ${group.label} ${asked === 1 ? "process" : "processes"} to close`,
+        );
+      }
+      refresh();
+    },
+    [refresh],
   );
 
   const toggleEfficiency = useCallback(
     async (process: ProcessInfo) => {
-      if (busyPid !== null) return;
+      if (busyRef.current) return;
       const enabled = !efficientPids.has(process.pid);
       setBusyPid(process.pid);
       try {
@@ -181,7 +279,7 @@ export function SystemMonitor(props: Props) {
         setBusyPid(null);
       }
     },
-    [busyPid, efficientPids],
+    [efficientPids],
   );
 
   const startTask = async () => {
@@ -328,6 +426,19 @@ export function SystemMonitor(props: Props) {
         <SensorsView summary={summary} />
       ) : (
         <div className="tarex-task-processes">
+          <div className="tarex-task-buckets" role="tablist" aria-label="Process classification">
+            {BUCKETS.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                role="tab"
+                aria-selected={bucket === entry.id}
+                onClick={() => setBucket(entry.id)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
           <div className="tarex-task-process-tools">
             <input
               type="search"
@@ -336,8 +447,16 @@ export function SystemMonitor(props: Props) {
               placeholder="FILTER NAME / PID / USER"
               aria-label="Filter processes"
             />
+            <button
+              type="button"
+              className="tarex-task-group-toggle"
+              aria-pressed={grouped}
+              onClick={() => setGrouped((current) => !current)}
+            >
+              {grouped ? "GROUPS" : "FLAT"}
+            </button>
             <span>
-              {visible.length} / {processes.length}
+              {filtered.length} / {processes.length}
             </span>
           </div>
           <div className="tarex-task-table-wrap">
@@ -371,20 +490,55 @@ export function SystemMonitor(props: Props) {
                 </tr>
               </thead>
               <tbody>
-                {visible.map((process) => (
-                  <ProcessRow
-                    key={`${process.pid}-${process.started}`}
-                    process={process}
-                    busy={busyPid === process.pid}
-                    efficient={efficientPids.has(process.pid)}
-                    onEndTask={() => void control(process, "terminate")}
-                    onKill={() => setKilling(process)}
-                    onEfficiency={() => void toggleEfficiency(process)}
-                  />
-                ))}
+                {grouped
+                  ? groups.map((group) => {
+                      const open = expandedGroups.has(group.id);
+                      return (
+                        <Fragment key={group.id}>
+                          <GroupRow
+                            group={group}
+                            expanded={open}
+                            busy={busyGroup === group.id}
+                            onToggle={() => toggleGroup(group.id)}
+                            onEndGroup={() => setEndingGroup(group)}
+                            onEfficiency={(process) =>
+                              void toggleEfficiency(process)
+                            }
+                          />
+                          {open
+                            ? group.members.map((member, index) => (
+                                <ProcessRow
+                                  key={`${member.pid}-${member.started}`}
+                                  process={member}
+                                  nested
+                                  roleLabel={
+                                    index === 0 ? "MAIN" : "CHILD"
+                                  }
+                                  busy={busyPid === member.pid}
+                                  efficient={efficientPids.has(member.pid)}
+                                  onEndTask={endTask}
+                                  onKill={setKilling}
+                                  onEfficiency={toggleEfficiency}
+                                />
+                              ))
+                            : null}
+                        </Fragment>
+                      );
+                    })
+                  : visible.map((process) => (
+                      <ProcessRow
+                        key={`${process.pid}-${process.started}`}
+                        process={process}
+                        busy={busyPid === process.pid}
+                        efficient={efficientPids.has(process.pid)}
+                        onEndTask={endTask}
+                        onKill={setKilling}
+                        onEfficiency={toggleEfficiency}
+                      />
+                    ))}
               </tbody>
             </table>
-            {visible.length === 0 ? (
+            {filtered.length === 0 ? (
               <p className="tarex-task-empty">
                 {processes.length === 0
                   ? "NO PROCESSES REPORTED"
@@ -393,9 +547,9 @@ export function SystemMonitor(props: Props) {
             ) : null}
           </div>
           <p className="tarex-task-hint">
-            Right-click a process to end it, force kill, or switch on efficiency
-            mode. Per-process GPU usage appears where the OS exposes GPU engine
-            counters; elsewhere it stays unavailable.
+            ACTIVE lists processes doing work now, whether or not they own a
+            window. Right-click a group to end its processes, or a process to
+            end it, force kill, or switch on efficiency mode.
           </p>
         </div>
       )}
@@ -426,6 +580,43 @@ export function SystemMonitor(props: Props) {
               }}
             >
               Force kill process
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={endingGroup !== null}
+        onOpenChange={(open) => {
+          if (!open && busyGroup === null) setEndingGroup(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              End all {endingGroup?.label} processes?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Sends a graceful close request to{" "}
+              {endingGroup
+                ? endingGroup.count - endingGroup.protectedCount
+                : 0}{" "}
+              processes. Protected system processes are skipped, and unsaved work
+              may be lost. Force kill remains a per-process action.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busyGroup !== null}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busyGroup !== null}
+              onClick={(event) => {
+                event.preventDefault();
+                if (endingGroup) void controlGroup(endingGroup);
+              }}
+            >
+              End task group
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -491,62 +682,178 @@ export function SystemMonitor(props: Props) {
   );
 }
 
-function ProcessRow(props: {
+type ProcessRowProps = {
   process: ProcessInfo;
   busy: boolean;
   efficient: boolean;
-  onEndTask: () => void;
-  onKill: () => void;
-  onEfficiency: () => void;
+  nested?: boolean;
+  roleLabel?: string;
+  onEndTask: (process: ProcessInfo) => void;
+  onKill: (process: ProcessInfo) => void;
+  onEfficiency: (process: ProcessInfo) => void;
+};
+
+/**
+ * Rows compare by value, not identity: every native sample rebuilds the array,
+ * so an identity check would repaint the whole table once a second.
+ */
+const ProcessRow = memo(
+  function ProcessRow(props: ProcessRowProps) {
+    const { process } = props;
+    const protectedProcess = process.started === 0;
+    const processClass = classifyProcess(process);
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <tr
+            tabIndex={0}
+            className={props.nested ? "tarex-task-child-row" : undefined}
+            title={`${process.name}\nPID ${process.pid}${
+              process.exe ? `\n${process.exe}` : ""
+            }\n${processClassLabel(processClass)}\nCPU ${process.cpu.toFixed(
+              1,
+            )}%\nMemory ${bytes(process.memory)}${
+              process.gpu !== null ? `\nGPU ${process.gpu.toFixed(1)}%` : ""
+            }${protectedProcess ? "\nProtected system process" : ""}`}
+          >
+            <td>
+              {props.efficient ? (
+                <i className="tarex-task-pip" aria-hidden="true" />
+              ) : null}
+              {props.nested ? (
+                <span className="tarex-task-child-role">
+                  {props.roleLabel ?? "CHILD"}
+                </span>
+              ) : null}
+              {process.name}
+            </td>
+            <td>{process.pid}</td>
+            <td>{process.cpu.toFixed(1)}%</td>
+            <td>{bytes(process.memory)}</td>
+            <td>{process.gpu !== null ? `${process.gpu.toFixed(1)}%` : "--"}</td>
+            <td>{process.status}</td>
+            <td>{process.user ?? "--"}</td>
+            <td>{duration(process.runTime)}</td>
+          </tr>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="rounded-sm border border-border">
+          <ContextMenuItem
+            disabled={props.busy || protectedProcess}
+            onSelect={() => props.onEndTask(process)}
+          >
+            End task {process.name}
+          </ContextMenuItem>
+          <ContextMenuItem
+            variant="destructive"
+            disabled={props.busy || protectedProcess}
+            onSelect={() => props.onKill(process)}
+          >
+            Force kill {process.name}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            disabled={props.busy || protectedProcess}
+            onSelect={() => props.onEfficiency(process)}
+          >
+            {props.efficient ? "Restore normal priority" : "Efficiency mode"}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  },
+  (previous, next) =>
+    previous.busy === next.busy &&
+    previous.efficient === next.efficient &&
+    previous.nested === next.nested &&
+    previous.roleLabel === next.roleLabel &&
+    previous.process.pid === next.process.pid &&
+    previous.process.started === next.process.started &&
+    previous.process.cpu === next.process.cpu &&
+    previous.process.memory === next.process.memory &&
+    previous.process.gpu === next.process.gpu &&
+    previous.process.status === next.process.status &&
+    previous.process.user === next.process.user &&
+    previous.process.name === next.process.name &&
+    previous.process.runTime === next.process.runTime,
+);
+
+/**
+ * One row per application or executable, with aggregate usage and expandable
+ * members. Termination is offered per member and for the whole group.
+ */
+function GroupRow(props: {
+  group: ProcessGroup;
+  expanded: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onEndGroup: () => void;
+  onEfficiency: (process: ProcessInfo) => void;
 }) {
-  const { process } = props;
-  const protectedProcess = process.started === 0;
+  const { group } = props;
+  const allProtected = group.protectedCount === group.count;
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <tr
           tabIndex={0}
-          title={`${process.name}\nPID ${process.pid}${
-            process.exe ? `\n${process.exe}` : ""
-          }\nCPU ${process.cpu.toFixed(1)}%\nMemory ${bytes(
-            process.memory,
-          )}${process.gpu !== null ? `\nGPU ${process.gpu.toFixed(1)}%` : ""}`}
+          className="tarex-task-group-row"
+          title={`${group.label}\n${group.count} ${
+            group.count === 1 ? "process" : "processes"
+          }\n${processClassLabel(classifyProcess(group.main))}\nCPU ${group.cpu.toFixed(
+            1,
+          )}%\nMemory ${bytes(group.memory)}${
+            group.protectedCount > 0
+              ? `\n${group.protectedCount} protected`
+              : ""
+          }`}
         >
           <td>
-            {props.efficient ? (
-              <i className="tarex-task-pip" aria-hidden="true" />
+            <button
+              type="button"
+              className="tarex-task-group-toggle-inline"
+              aria-expanded={props.expanded}
+              aria-label={`${props.expanded ? "Collapse" : "Expand"} ${group.label}`}
+              onClick={props.onToggle}
+            >
+              {group.count > 1 ? (props.expanded ? "▾" : "▸") : "·"}
+            </button>
+            {group.label}
+            {group.count > 1 ? (
+              <span className="tarex-task-group-count">({group.count})</span>
             ) : null}
-            {process.name}
           </td>
-          <td>{process.pid}</td>
-          <td>{process.cpu.toFixed(1)}%</td>
-          <td>{bytes(process.memory)}</td>
-          <td>{process.gpu !== null ? `${process.gpu.toFixed(1)}%` : "--"}</td>
-          <td>{process.status}</td>
-          <td>{process.user ?? "--"}</td>
-          <td>{duration(process.runTime)}</td>
+          <td>{group.main.pid}</td>
+          <td>{group.cpu.toFixed(1)}%</td>
+          <td>{bytes(group.memory)}</td>
+          <td>{group.gpu !== null ? `${group.gpu.toFixed(1)}%` : "--"}</td>
+          <td>{group.main.status}</td>
+          <td>{group.main.user ?? "--"}</td>
+          <td>{duration(group.main.runTime)}</td>
         </tr>
       </ContextMenuTrigger>
       <ContextMenuContent className="rounded-sm border border-border">
-        <ContextMenuItem
-          disabled={props.busy || protectedProcess}
-          onSelect={props.onEndTask}
-        >
-          End task {process.name}
-        </ContextMenuItem>
-        <ContextMenuItem
-          variant="destructive"
-          disabled={props.busy || protectedProcess}
-          onSelect={props.onKill}
-        >
-          Force kill {process.name}
+        <ContextMenuItem onSelect={props.onToggle}>
+          {props.expanded ? "Collapse" : "Expand"} {group.label}
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem
-          disabled={props.busy || protectedProcess}
-          onSelect={props.onEfficiency}
+          disabled={props.busy || allProtected || group.count < 2}
+          onSelect={props.onEndGroup}
         >
-          {props.efficient ? "Restore normal priority" : "Efficiency mode"}
+          End task group ({group.count - group.protectedCount})
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={group.count < 2}
+          onSelect={() => props.onToggle()}
+        >
+          Show individual processes
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          disabled={allProtected}
+          onSelect={() => props.onEfficiency(group.main)}
+        >
+          Efficiency mode for {group.label}
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

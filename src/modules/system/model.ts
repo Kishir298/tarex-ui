@@ -393,15 +393,292 @@ export function capabilityNotes(capabilities: Capabilities): string[] {
   return notes;
 }
 
-const MONITOR_INTERVAL_MS = 2_000;
+const MONITOR_INTERVAL_MS = 1_000;
 const MONITOR_INTERVAL_EFFICIENCY_MS = 5_000;
-const PROCESS_INTERVAL_MS = 2_500;
+const PROCESS_INTERVAL_MS = 1_000;
+const PROCESS_INTERVAL_OFFSCREEN_MS = 3_000;
 const PROCESS_INTERVAL_EFFICIENCY_MS = 6_000;
 
 export function monitorIntervalMs(efficiencyMode: boolean): number {
   return efficiencyMode ? MONITOR_INTERVAL_EFFICIENCY_MS : MONITOR_INTERVAL_MS;
 }
 
-export function processIntervalMs(efficiencyMode: boolean): number {
-  return efficiencyMode ? PROCESS_INTERVAL_EFFICIENCY_MS : PROCESS_INTERVAL_MS;
+/**
+ * The process list is the expensive sample, so it slows down whenever its table
+ * is not on screen. A closed Task Manager clears both timers in
+ * `useSystemMonitor`, which is the zero-cost case.
+ */
+export function processIntervalMs(
+  efficiencyMode: boolean,
+  visible: boolean,
+): number {
+  if (efficiencyMode) return PROCESS_INTERVAL_EFFICIENCY_MS;
+  return visible ? PROCESS_INTERVAL_MS : PROCESS_INTERVAL_OFFSCREEN_MS;
+}
+
+/**
+ * Classification and grouping run on the metadata the native snapshot already
+ * reports. Nothing here depends on a visible window: an application with no
+ * window that is burning CPU is still active.
+ */
+
+export type ProcessClass =
+  | "application-active"
+  | "application-idle"
+  | "background"
+  | "suspended"
+  | "service"
+  | "system";
+
+export type ProcessBucket = "all" | "active" | "background";
+
+/** A process using at least this much CPU in the last sample is doing work. */
+export const ACTIVE_CPU_PERCENT = 0.5;
+
+const KERNEL_NAMES = new Set([
+  "kernel_task",
+  "kernel_task_x",
+  "kthreadd",
+  "system idle process",
+  "system",
+  "registry",
+  "memory compression",
+  "smss.exe",
+  "init",
+]);
+
+const SERVICE_NAMES = new Set([
+  "launchd",
+  "launchd_sim",
+  "windowserver",
+  "loginwindow",
+  "svchost.exe",
+  "lsass.exe",
+  "csrss.exe",
+  "wininit.exe",
+  "services.exe",
+  "winlogon.exe",
+  "dwm.exe",
+  "systemd",
+  "systemd-journald",
+  "systemd-logind",
+  "dbus-daemon",
+  "udevd",
+  "cron",
+  "sshd",
+]);
+
+const SYSTEM_PATH_PREFIXES = [
+  "/system/",
+  "/usr/libexec/",
+  "/usr/lib/systemd/",
+  "/lib/systemd/",
+  "/usr/sbin/",
+  "/sbin/",
+  "c:\\windows\\system32\\",
+  "c:\\windows\\syswow64\\",
+  "c:\\windows\\",
+];
+
+const SUSPENDED_STATUSES = new Set(["stopped", "suspended"]);
+
+export function processBasename(process: ProcessInfo): string {
+  const source = process.exe ?? process.name;
+  return source.split(/[\\/]/).pop() || process.name;
+}
+
+function pathOf(process: ProcessInfo): string {
+  return (process.exe ?? "").replace(/\\/g, "/").toLowerCase();
+}
+
+/**
+ * macOS bundle root, so every helper binary of one application shares an
+ * identity. Chrome, Discord and every other Electron app nest helpers under
+ * the same `.app`, which is the strongest application identity the OS exposes.
+ */
+export function applicationBundle(process: ProcessInfo): string | null {
+  const path = (process.exe ?? "").replace(/\\/g, "/");
+  const match = /\.app(?:\/|$)/i.exec(path);
+  if (!match || match.index === undefined) return null;
+  return path.slice(0, match.index + 4);
+}
+
+function isSystemPath(process: ProcessInfo): boolean {
+  const path = pathOf(process);
+  if (!path) return false;
+  return SYSTEM_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+function isKernelThread(process: ProcessInfo): boolean {
+  return process.name.startsWith("[") && process.name.endsWith("]");
+}
+
+export function classifyProcess(process: ProcessInfo): ProcessClass {
+  if (SUSPENDED_STATUSES.has(process.status.toLowerCase())) return "suspended";
+
+  const name = process.name.toLowerCase();
+  if (
+    isKernelThread(process) ||
+    KERNEL_NAMES.has(name) ||
+    (/^kworker/.test(name) && process.exe === null)
+  ) {
+    return "system";
+  }
+  if (SERVICE_NAMES.has(name) || isSystemPath(process)) {
+    return process.parent !== null && process.parent > 1 ? "service" : "system";
+  }
+
+  const working = process.cpu >= ACTIVE_CPU_PERCENT;
+  if (applicationBundle(process) || process.exe !== null) {
+    return working ? "application-active" : "application-idle";
+  }
+  return working ? "application-active" : "background";
+}
+
+const CLASS_LABELS: Record<ProcessClass, string> = {
+  "application-active": "Active application",
+  "application-idle": "Background application",
+  background: "Background process",
+  suspended: "Suspended",
+  service: "System service",
+  system: "System process",
+};
+
+export function processClassLabel(processClass: ProcessClass): string {
+  return CLASS_LABELS[processClass];
+}
+
+/** Active means doing work now or presenting the user's session, never "has a window". */
+export function bucketOf(process: ProcessInfo): Exclude<ProcessBucket, "all"> {
+  const processClass = classifyProcess(process);
+  if (processClass === "suspended") return "background";
+  if (processClass === "application-active") return "active";
+  return process.cpu >= ACTIVE_CPU_PERCENT ? "active" : "background";
+}
+
+export function inBucket(process: ProcessInfo, bucket: ProcessBucket): boolean {
+  return bucket === "all" || bucketOf(process) === bucket;
+}
+
+export function filterProcesses(
+  processes: readonly ProcessInfo[],
+  query: string,
+  bucket: ProcessBucket = "all",
+): ProcessInfo[] {
+  return processes.filter(
+    (process) => processMatches(process, query) && inBucket(process, bucket),
+  );
+}
+
+export type ProcessGroupKind = "application" | "process" | "service" | "system";
+
+export type ProcessGroup = {
+  id: string;
+  label: string;
+  kind: ProcessGroupKind;
+  main: ProcessInfo;
+  members: ProcessInfo[];
+  count: number;
+  cpu: number;
+  memory: number;
+  gpu: number | null;
+  protectedCount: number;
+};
+
+/**
+ * Group identity is the executable or application bundle, never the display
+ * name: two unrelated programs that happen to share a name stay apart, and a
+ * process without an executable path is its own group.
+ */
+export function groupIdentity(process: ProcessInfo): { id: string; label: string } {
+  const bundle = applicationBundle(process);
+  if (bundle) {
+    const label = bundle.split("/").pop() ?? bundle;
+    return { id: `app:${bundle.toLowerCase()}`, label: label.replace(/\.app$/i, "") };
+  }
+  if (process.exe) {
+    const exe = process.exe.toLowerCase();
+    return { id: `exe:${exe}`, label: process.name };
+  }
+  return { id: `pid:${process.pid}`, label: process.name };
+}
+
+function groupKind(process: ProcessInfo): ProcessGroupKind {
+  if (applicationBundle(process)) return "application";
+  const processClass = classifyProcess(process);
+  if (processClass === "system") return "system";
+  if (processClass === "service") return "service";
+  return "process";
+}
+
+export function groupProcesses(
+  processes: readonly ProcessInfo[],
+): ProcessGroup[] {
+  const byId = new Map<string, ProcessInfo[]>();
+  for (const process of processes) {
+    const { id } = groupIdentity(process);
+    const members = byId.get(id);
+    if (members) members.push(process);
+    else byId.set(id, [process]);
+  }
+
+  const groups: ProcessGroup[] = [];
+  for (const [id, members] of byId) {
+    // The oldest member is the main process: helpers start after their parent.
+    members.sort(
+      (a, b) => a.started - b.started || a.pid - b.pid,
+    );
+    const main = members[0];
+    let cpu = 0;
+    let memory = 0;
+    let gpu: number | null = null;
+    let protectedCount = 0;
+    for (const member of members) {
+      cpu += member.cpu;
+      memory += member.memory;
+      if (member.gpu !== null) gpu = (gpu ?? 0) + member.gpu;
+      if (member.started === 0) protectedCount += 1;
+    }
+    groups.push({
+      id,
+      label: groupIdentity(main).label,
+      kind: groupKind(main),
+      main,
+      members,
+      count: members.length,
+      cpu,
+      memory,
+      gpu,
+      protectedCount,
+    });
+  }
+  return groups;
+}
+
+/** Groups sort as one row, so the aggregate decides the order. */
+export function sortGroups(
+  groups: readonly ProcessGroup[],
+  key: ProcessSortKey,
+  direction: SortDirection,
+): ProcessGroup[] {
+  const factor = direction === "asc" ? 1 : -1;
+  return [...groups].sort((a, b) => {
+    switch (key) {
+      case "name":
+        return a.label.localeCompare(b.label) * factor;
+      case "status":
+        return a.main.status.localeCompare(b.main.status) * factor;
+      case "user":
+        return (a.main.user ?? "").localeCompare(b.main.user ?? "") * factor;
+      case "pid":
+        return (a.main.pid - b.main.pid) * factor;
+      case "runTime":
+        return (a.main.runTime - b.main.runTime) * factor;
+      case "memory":
+        return (a.memory - b.memory) * factor;
+      case "gpu":
+        return ((a.gpu ?? -1) - (b.gpu ?? -1)) * factor;
+    }
+    return (a.cpu - b.cpu) * factor;
+  });
 }

@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
+  applicationBundle,
+  bucketOf,
   capabilityNotes,
+  classifyProcess,
   DiskThroughput,
   diskKey,
   duration,
+  filterProcesses,
   gpuLabel,
+  groupIdentity,
+  groupProcesses,
   linkSpeed,
   parseArguments,
   percent,
+  processClassLabel,
+  processIntervalMs,
   processMatches,
   rate,
   ratio,
+  sortGroups,
   sortProcesses,
   sumReported,
   type Capabilities,
@@ -226,5 +235,189 @@ describe("task manager model", () => {
     tracker.sample([], 10_000);
     const remounted = tracker.sample([disk({ readBytes: 1_010 })], 11_000);
     expect(remounted.get(diskKey(disk({})))?.readBps).toBeNull();
+  });
+});
+
+describe("process classification", () => {
+  it("recognises kernel threads and system services by metadata", () => {
+    expect(classifyProcess(process({ name: "[kworker/0:1]", pid: 42 }))).toBe(
+      "system",
+    );
+    expect(
+      classifyProcess(
+        process({ name: "launchd", pid: 1, exe: "/sbin/launchd", parent: 0 }),
+      ),
+    ).toBe("system");
+    expect(
+      classifyProcess(
+        process({ name: "systemd", pid: 1, exe: "/usr/lib/systemd/systemd" }),
+      ),
+    ).toBe("system");
+    expect(
+      classifyProcess(
+        process({
+          name: "svchost.exe",
+          pid: 900,
+          parent: 700,
+          exe: "C:\\Windows\\System32\\svchost.exe",
+        }),
+      ),
+    ).toBe("service");
+  });
+
+  it("separates active applications from idle ones by measured work", () => {
+    const app = {
+      name: "Code",
+      exe: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+    };
+    expect(classifyProcess(process({ ...app, cpu: 12 }))).toBe(
+      "application-active",
+    );
+    expect(classifyProcess(process({ ...app, cpu: 0 }))).toBe(
+      "application-idle",
+    );
+    expect(processClassLabel("application-idle")).toBe("Background application");
+  });
+
+  it("marks stopped processes suspended instead of idle", () => {
+    expect(classifyProcess(process({ status: "Suspended" }))).toBe("suspended");
+    expect(classifyProcess(process({ status: "Stopped" }))).toBe("suspended");
+  });
+
+  it("never calls a busy background process inactive just for lacking a window", () => {
+    const daemon = process({
+      name: "backup-worker",
+      exe: "/opt/backup/worker",
+      cpu: 7.5,
+      status: "Running",
+    });
+    expect(bucketOf(daemon)).toBe("active");
+
+    const idle = process({
+      name: "backup-worker",
+      exe: "/opt/backup/worker",
+      cpu: 0,
+      status: "Sleeping",
+    });
+    expect(bucketOf(idle)).toBe("background");
+  });
+
+  it("keeps suspended processes out of the active bucket", () => {
+    expect(bucketOf(process({ status: "Suspended", cpu: 9 }))).toBe(
+      "background",
+    );
+  });
+
+  it("filters by bucket and query together", () => {
+    const busy = process({ pid: 10, name: "worker", cpu: 20 });
+    const quiet = process({ pid: 11, name: "worker-idle", cpu: 0 });
+    expect(filterProcesses([busy, quiet], "worker", "active")).toEqual([busy]);
+    expect(filterProcesses([busy, quiet], "worker", "background")).toEqual([
+      quiet,
+    ]);
+    expect(filterProcesses([busy, quiet], "worker")).toHaveLength(2);
+  });
+});
+
+describe("process grouping", () => {
+  const chromeMain = process({
+    pid: 100,
+    parent: 1,
+    name: "Google Chrome",
+    exe: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    cpu: 4,
+    memory: 200,
+    started: 10,
+  });
+  const chromeRenderer = process({
+    pid: 101,
+    parent: 100,
+    name: "Google Chrome Helper (Renderer)",
+    exe: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
+    cpu: 6,
+    memory: 300,
+    gpu: 2,
+    started: 11,
+  });
+  const chromeGpu = process({
+    pid: 102,
+    parent: 100,
+    name: "Google Chrome Helper (GPU)",
+    exe: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper (GPU).app/Contents/MacOS/Google Chrome Helper (GPU)",
+    cpu: 1,
+    memory: 100,
+    gpu: 3,
+    started: 12,
+  });
+
+  it("groups helpers under their application bundle", () => {
+    expect(applicationBundle(chromeRenderer)).toBe(
+      "/Applications/Google Chrome.app",
+    );
+    const groups = groupProcesses([chromeMain, chromeRenderer, chromeGpu]);
+    expect(groups).toHaveLength(1);
+    const [chrome] = groups;
+    expect(chrome.label).toBe("Google Chrome");
+    expect(chrome.kind).toBe("application");
+    expect(chrome.count).toBe(3);
+    expect(chrome.main.pid).toBe(100);
+    expect(chrome.cpu).toBeCloseTo(11);
+    expect(chrome.memory).toBe(600);
+    expect(chrome.gpu).toBe(5);
+  });
+
+  it("keeps unrelated programs with the same name apart", () => {
+    const first = process({ pid: 200, name: "node", exe: "/usr/bin/node" });
+    const second = process({
+      pid: 201,
+      name: "node",
+      exe: "/opt/tools/node",
+    });
+    expect(groupIdentity(first).id).not.toBe(groupIdentity(second).id);
+    expect(groupProcesses([first, second])).toHaveLength(2);
+  });
+
+  it("does not group processes without an executable path by name", () => {
+    const a = process({ pid: 300, name: "node", exe: null });
+    const b = process({ pid: 301, name: "node", exe: null });
+    const groups = groupProcesses([a, b]);
+    expect(groups).toHaveLength(2);
+    expect(groups.map((group) => group.kind)).toEqual(["process", "process"]);
+  });
+
+  it("reports how much of a group is protected", () => {
+    const groups = groupProcesses([
+      process({ pid: 400, name: "launchd", exe: "/sbin/launchd", started: 0 }),
+      process({ pid: 401, name: "launchd", exe: "/sbin/launchd", started: 9 }),
+    ]);
+    expect(groups[0].protectedCount).toBe(1);
+  });
+
+  it("sorts groups by aggregate usage", () => {
+    const groups = groupProcesses([
+      chromeMain,
+      chromeRenderer,
+      process({
+        pid: 500,
+        name: "Editor",
+        exe: "/Applications/Zed.app/Contents/MacOS/zed",
+        cpu: 50,
+        memory: 10,
+      }),
+    ]);
+    expect(sortGroups(groups, "cpu", "desc")[0].label).toBe("Zed");
+    expect(sortGroups(groups, "name", "asc")[0].label).toBe("Google Chrome");
+  });
+});
+
+describe("polling targets", () => {
+  it("uses one second for the active table and three when it is off screen", () => {
+    expect(processIntervalMs(false, true)).toBe(1_000);
+    expect(processIntervalMs(false, false)).toBe(3_000);
+  });
+
+  it("keeps efficiency mode slower than every visible target", () => {
+    expect(processIntervalMs(true, true)).toBe(6_000);
+    expect(processIntervalMs(true, false)).toBe(6_000);
   });
 });

@@ -36,9 +36,14 @@ const EMPTY_HISTORY: MonitorHistory = {
 /**
  * Polls the native Task Manager while the panel is visible. GPU and process
  * handles are created on the first sample and released on unmount, so a closed
- * panel costs no extra RAM.
+ * panel costs no extra RAM. The two samples run on separate timers: the process
+ * list is the expensive one and slows down when its table is off screen.
  */
-export function useSystemMonitor(enabled = true) {
+export function useSystemMonitor(
+  enabled = true,
+  options: { processVisible?: boolean } = {},
+) {
+  const processVisible = options.processVisible ?? true;
   const [summary, setSummary] = useState<Summary | null>(null);
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
   const [history, setHistory] = useState<MonitorHistory>(EMPTY_HISTORY);
@@ -48,16 +53,27 @@ export function useSystemMonitor(enabled = true) {
   const [error, setError] = useState("");
   const efficiencyMode = usePreferencesStore((state) => state.efficiencyMode);
   const throughput = useRef(new DiskThroughput());
-  const resample = useRef<() => void>(() => {});
-  const refresh = useCallback(() => resample.current(), []);
+  const resampleSummary = useRef<() => void>(() => {});
+  const resampleProcesses = useRef<() => void>(() => {});
+  const refresh = useCallback(() => {
+    resampleSummary.current();
+    resampleProcesses.current();
+  }, []);
+
+  // Native GPU and process handles live only while the panel is mounted.
+  useEffect(() => {
+    if (!enabled) return;
+    return () => {
+      throughput.current.reset();
+      void invoke("system_monitor_close").catch(() => {});
+    };
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
     let summaryBusy = false;
-    let processBusy = false;
     let summaryTimer: ReturnType<typeof setInterval> | undefined;
-    let processTimer: ReturnType<typeof setInterval> | undefined;
 
     const sampleSummary = async () => {
       if (disposed || summaryBusy) return;
@@ -109,6 +125,36 @@ export function useSystemMonitor(enabled = true) {
       }
     };
 
+    const start = () => {
+      void sampleSummary();
+      resampleSummary.current = start;
+      clearInterval(summaryTimer);
+      summaryTimer = setInterval(
+        () => void sampleSummary(),
+        monitorIntervalMs(efficiencyMode),
+      );
+    };
+
+    const unsubscribe = subscribeWindowPresentation((state) => {
+      clearInterval(summaryTimer);
+      summaryTimer = undefined;
+      if (state.visible) start();
+    });
+
+    return () => {
+      disposed = true;
+      resampleSummary.current = () => {};
+      clearInterval(summaryTimer);
+      unsubscribe();
+    };
+  }, [enabled, efficiencyMode]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let disposed = false;
+    let processBusy = false;
+    let processTimer: ReturnType<typeof setInterval> | undefined;
+
     const sampleProcesses = async () => {
       if (disposed || processBusy) return;
       processBusy = true;
@@ -123,39 +169,28 @@ export function useSystemMonitor(enabled = true) {
     };
 
     const start = () => {
-      void sampleSummary();
       void sampleProcesses();
-      resample.current = start;
-      clearInterval(summaryTimer);
+      resampleProcesses.current = start;
       clearInterval(processTimer);
-      summaryTimer = setInterval(
-        () => void sampleSummary(),
-        monitorIntervalMs(efficiencyMode),
-      );
       processTimer = setInterval(
         () => void sampleProcesses(),
-        processIntervalMs(efficiencyMode),
+        processIntervalMs(efficiencyMode, processVisible),
       );
     };
 
     const unsubscribe = subscribeWindowPresentation((state) => {
-      clearInterval(summaryTimer);
       clearInterval(processTimer);
-      summaryTimer = undefined;
       processTimer = undefined;
       if (state.visible) start();
     });
 
     return () => {
       disposed = true;
-      resample.current = () => {};
-      clearInterval(summaryTimer);
+      resampleProcesses.current = () => {};
       clearInterval(processTimer);
       unsubscribe();
-      throughput.current.reset();
-      void invoke("system_monitor_close").catch(() => {});
     };
-  }, [enabled, efficiencyMode]);
+  }, [enabled, efficiencyMode, processVisible]);
 
   return { summary, processes, history, diskRates, error, refresh };
 }

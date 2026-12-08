@@ -12,3 +12,7 @@ allowBuilds:
 # provider-utils to a version below the patched 4.0.33.
 overrides:
   "@ai-sdk/provider-utils": ^4.0.36
+  # Two module instances of @lezer/highlight break syntax highlighting: the
+  # JavaScript grammar registers style tags with one copy while every theme
+  # looks tags up by identity in the other, so TS/JS lost all token colour.
+  "@lezer/highlight": 1.2.5

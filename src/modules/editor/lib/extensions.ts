@@ -1,5 +1,9 @@
 import { detectMonoFontFamily } from "@/lib/fonts";
-import { indentUnit } from "@codemirror/language";
+import {
+  defaultHighlightStyle,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { lintGutter } from "@codemirror/lint";
 import { search } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
@@ -56,6 +60,9 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
   search({ top: true }),
   lintGutter(),
   chromeTheme(),
+  // Theme palettes only style the tags they declare. The fallback keeps every
+  // other tag readable, and keeps grammar colours alive if an LSP attaches.
+  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
   EditorView.theme({
     "&, &.cm-editor, &.cm-editor.cm-focused": {
       backgroundColor: "transparent !important",

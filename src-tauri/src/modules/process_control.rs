@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::Manager;
 
+use crate::modules::audit;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SuspendedProcess {
     pid: u32,
@@ -335,7 +337,23 @@ pub fn control_process(
     started: u64,
     action: Action,
 ) -> Result<Vec<SuspendedProcess>, String> {
-    let name = checked_process(pid, started)?;
+    let action_label = match &action {
+        Action::Terminate => "terminate",
+        Action::Kill => "kill",
+        Action::Suspend => "suspend",
+        Action::Resume => "resume",
+    };
+    let name = match checked_process(pid, started) {
+        Ok(name) => name,
+        Err(error) => {
+            audit::record(
+                "process-control",
+                "denied",
+                &format!("{action_label} pid={pid} {error}"),
+            );
+            return Err(error);
+        }
+    };
     let mut control = state.0.lock().map_err(|e| e.to_string())?;
     control.load(&app)?;
     match action {
@@ -347,9 +365,14 @@ pub fn control_process(
             {
                 return Ok(control.suspended.values().cloned().collect());
             }
-            control
-                .suspended
-                .insert(pid, SuspendedProcess { pid, started, name });
+            control.suspended.insert(
+                pid,
+                SuspendedProcess {
+                    pid,
+                    started,
+                    name: name.clone(),
+                },
+            );
             control.save()?;
             if let Err(error) = signal(pid, &Action::Suspend) {
                 control.suspended.remove(&pid);
@@ -377,6 +400,11 @@ pub fn control_process(
             signal(pid, &Action::Terminate)?;
         }
     }
+    audit::record(
+        "process-control",
+        "allowed",
+        &format!("{action_label} {name} pid={pid}"),
+    );
     Ok(control.suspended.values().cloned().collect())
 }
 

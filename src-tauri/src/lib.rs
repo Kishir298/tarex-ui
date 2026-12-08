@@ -272,6 +272,12 @@ pub fn run() {
             // proves the Tauri runtime reached setup even if the webview never
             // loads on a display-less runner.
             log::info!("tarex ui started");
+            match modules::shared_storage::data_dir(_app.handle()) {
+                Ok(dir) => {
+                    modules::audit::init(dir);
+                }
+                Err(error) => log::warn!("audit log has no data directory: {error}"),
+            }
             modules::keyboard::install(_app.handle());
             // Mirror the path registry into the asset protocol scope so media
             // previews resolve exactly the paths fs_* would allow. The static
@@ -336,6 +342,8 @@ pub fn run() {
         .manage(LaunchFiles(Mutex::new(launch.files)))
         .invoke_handler(tauri::generate_handler![
             updater_supported,
+            modules::audit::audit_record,
+            modules::audit::audit_tail,
             modules::terminal_clipboard::terminal_clipboard_read,
             modules::shared_storage::shared_storage_paths,
             modules::shared_storage::imported_commands_read,

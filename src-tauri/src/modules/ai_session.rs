@@ -15,6 +15,7 @@ use std::sync::RwLock;
 
 use tauri::State;
 
+use crate::modules::audit;
 use crate::modules::fs;
 use crate::modules::shell::{self, session::SessionRunOutput, ShellState};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
@@ -93,9 +94,15 @@ fn new_token() -> String {
 /// investigation goes through the `fs_*` tools instead.
 pub fn ensure_agent_action(state: &AiSessionState, token: &str) -> Result<(), String> {
     if !state.matches(token) {
+        audit::record("agent-gate", "denied", "agent session token is not active");
         return Err(SESSION_ERROR.into());
     }
     if state.plan_mode() {
+        audit::record(
+            "agent-gate",
+            "denied",
+            "plan mode blocked an agent mutation",
+        );
         return Err(PLAN_MODE_ERROR.into());
     }
     Ok(())

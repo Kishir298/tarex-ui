@@ -26,6 +26,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { recordToolApproval } from "@/lib/audit";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -670,7 +671,10 @@ const RenderedTool = memo(function RenderedTool({
       <AiToolApproval
         part={part as Extract<ToolUIPart, { state: "approval-requested" }>}
         toolName={toolName}
-        onRespond={(approved) => onApproval(part.approval.id, approved)}
+        onRespond={(approved) => {
+          recordToolApproval(toolName, approved, part.approval.id);
+          onApproval(part.approval.id, approved);
+        }}
       />
     );
   }

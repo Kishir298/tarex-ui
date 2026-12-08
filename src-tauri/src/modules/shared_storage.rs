@@ -99,9 +99,23 @@ struct LegacyBundle {
     modified: u64,
 }
 
+/// App data root. `TAREX_DATA_DIR` exists so a development instance built with
+/// its own bundle identifier can still be pointed at an explicit, disposable
+/// root without touching the stable install.
+pub fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(configured) = std::env::var_os("TAREX_DATA_DIR") {
+        let path = PathBuf::from(configured);
+        if !path.as_os_str().is_empty() {
+            fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            return Ok(path);
+        }
+    }
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
 pub fn storage_paths(app: &tauri::AppHandle) -> Result<SharedStoragePaths, String> {
     let paths = app.path();
-    let data = paths.app_data_dir().map_err(|e| e.to_string())?;
+    let data = data_dir(app)?;
     let config = paths.app_config_dir().map_err(|e| e.to_string())?;
     let local_data = paths.app_local_data_dir().map_err(|e| e.to_string())?;
     let summary = ensure_import(&data, &config);

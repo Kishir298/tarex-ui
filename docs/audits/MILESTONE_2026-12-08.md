@@ -187,6 +187,25 @@ speedup is claimed.
   means measured work, not "the window you are looking at".
 - The audit log has no viewer UI; `audit_tail` is the read path.
 
+## Follow-up audit list (next session)
+
+1. Measure Task Manager application CPU and RSS before/after with the GUI build
+   under `ps`/Activity Monitor, including a 30 minute run with 500+ processes,
+   and record the numbers here instead of only the pure-function benchmark.
+2. Click through Settings > Development in the running app: prepare a source,
+   build, launch, confirm the dev window uses its own data root and keychain
+   service, then reset and confirm stable is untouched.
+3. Run the Windows and Linux jobs (classification, grouping, keychain split,
+   launch path) and record real results rather than CI compilation only.
+4. Decide whether the audit log needs a viewer and a retention policy; wire
+   signal failures after a successful protection check if the trail must cover
+   every failed attempt.
+5. Re-check group identity against a real Windows and Linux machine: Electron
+   helpers, sandboxed apps and snap/flatpak paths, where the executable path may
+   differ per helper.
+6. Confirm the dev instance's first-launch legacy importer is the desired
+   behaviour, or skip it for `TAREX_DEV_INSTANCE=1`.
+
 ## Confirmed defects to fix
 
 | # | Severity | Defect |

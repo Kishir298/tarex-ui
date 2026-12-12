@@ -343,6 +343,43 @@ change on `main` at `dfa80bd`: typecheck pass, lint exit 0 with 88 warnings and
   data root while the stable install was untouched. The Settings buttons were
   not clicked through in the GUI.
 
+## Phase 11 - Release notifications and editor colour features (2026-12-12)
+
+Audit report: `docs/audits/MILESTONE_2026-12-12.md`.
+
+### Automatic new-release notifications
+
+- [x] `src/modules/updater/updatePolicy.ts`: pure version comparison,
+      stable-only check, postpone/skip decisions, tolerant reminder parsing
+- [x] `useUpdater`: a check only reports availability; download starts on an
+      explicit request; closing the popup postpones 24 hours; skip is
+      permanent for that version
+- [x] `UpdaterDialog`: shows the new version, its release notes, and
+      Update now / Remind me later / Skip this version
+- [x] `updater_supported` returns false for a development instance
+      (`TAREX_DEV_INSTANCE`); stable-only rule is a tested pure function
+- [x] Tests: `updatePolicy.test.ts` (14 cases), two Rust tests
+
+### Editor colour features
+
+- [x] `src/modules/editor/lib/visualGuides.ts`: indentation guides,
+      bracket-pair colourisation, CSS/HTML colour swatches, with pure helpers
+- [x] Light and dark tokens in `src/styles/globals.css`
+- [x] Tests: `visualGuides.test.ts` (8 cases)
+- [x] Syntax highlighting, bracket matching and current-line highlighting were
+      already present; the decorations tests were extended (18 cases)
+
+### Verification (2026-12-12, Windows 11)
+
+- `pnpm check-types`: pass
+- `pnpm lint`: exit 0, 88 warnings + 1 info (unchanged)
+- `pnpm test`: 199 files, 1469 passed, 1 skipped
+- `pnpm build`, `pnpm size` (1.54 MB of 1.56 MB), release checks 3/3: pass
+- Rust: not run, `cargo` is not installed on this workstation; CI is the
+  verifier
+- No GUI inspection and no application launch: the popup and the editor
+  decorations are type-checked and unit-tested only
+
 ## Known issues / follow-ups
 
 - `pnpm audit --prod` is clean (`3b57d7f`). CI now fails on a high-severity
@@ -387,3 +424,14 @@ change on `main` at `dfa80bd`: typecheck pass, lint exit 0 with 88 warnings and
 - Windows and Linux were not executed for this milestone: classification,
   grouping, the keychain split and the launch path are covered by CI compilation
   only.
+- The release popup, indentation guides, bracket colours and colour swatches
+  were not viewed in the running application.
+- Semantic highlighting (LSP semantic tokens) is not implemented.
+- Update rollback has no dedicated mechanism: a failed install leaves the
+  previous installation in place and the error is shown in the dialog.
+- Milestone section 5 (runtime verification on three platforms, IPC end-to-end
+  tests, long-running resource tests, update install and rollback) was not
+  executed. Those checks need real hardware per platform and a published
+  release.
+- No release was published for this milestone; publishing needs separate
+  authorisation.

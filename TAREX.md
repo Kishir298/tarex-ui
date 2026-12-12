@@ -53,7 +53,11 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
   - `src/modules/desktop/` telemetry, processes, files, activity, project rail.
   - `src/modules/system/` Task Manager telemetry, process table, and actions.
   - `src/modules/terminal/` Ghostty-based terminal.
-  - `src/modules/editor/` CodeMirror editor and LSP integration. Exactly one
+  - `src/modules/editor/` CodeMirror editor and LSP integration. Visual guides
+    live in `lib/visualGuides.ts`: indentation guides, bracket-pair colours and
+    CSS/HTML colour swatches, all decoration plugins that skip opaque nodes
+    (strings, comments, regular expressions, templates) and cap their work per
+    viewport. Exactly one
     `@lezer/highlight` instance must exist in the dependency graph
     (`pnpm-workspace.yaml` pins 1.2.5): a second copy registers grammar tags that
     no theme can match, which silently removes TS/JS token colour.
@@ -150,6 +154,12 @@ VPN functionality is deferred. Tarex does not provide VPN controls or fake statu
 ## Release
 
 - Updater endpoint: `https://github.com/Kishir298/tarex-ui/releases/latest/download/latest.json`.
+- Update notifications: a check only reports availability. The popup shows the
+  version and release notes; closing it postpones 24 hours and "Skip this
+  version" suppresses that version. Downloading starts on explicit request and
+  the native plugin verifies the signature and signed version before install.
+  Only stable versions are offered, and a development instance
+  (`TAREX_DEV_INSTANCE`) is never offered an update.
 - The Tarex signing keypair exists: the public key lives in `tauri.conf.json`, and `TAURI_SIGNING_PRIVATE_KEY` / `..._PASSWORD` are repository secrets. Rotating it means replacing the pubkey in the same change.
 - Release artifacts use `Tarex-UI-` names and `TAREX_*` environment variables.
 - Windows Authenticode signing uses SignPath Foundation in `release.yml`, gated on the `SIGNPATH_*` repository variables plus the `SIGNPATH_API_TOKEN` secret. Signed installers must be verified before `collect` computes updater signatures; never sign after that. See `docs/architecture/windows-code-signing.md`.

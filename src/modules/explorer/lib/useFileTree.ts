@@ -105,7 +105,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const workspaceKey = workspaceScopeKey(workspace);
   const showHidden = usePreferencesStore((s) => s.showHidden);
   const showHiddenRef = useRef(showHidden);
-  const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
+  const gitIntegration = usePreferencesStore((s) => s.gitIntegration);
+  const showGitDecorations = usePreferencesStore(
+    (s) => s.explorerGitDecorations,
+  );
+  const gitDecorations = gitIntegration && showGitDecorations;
   const gitDecorationsRef = useRef(gitDecorations);
   const [nodes, setNodes] = useState<TreeState>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());

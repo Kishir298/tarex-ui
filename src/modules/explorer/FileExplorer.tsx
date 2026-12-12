@@ -221,7 +221,11 @@ export const FileExplorer = memo(
       onPathsDeleted,
       canReplacePath,
     });
-    const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
+    const gitIntegration = usePreferencesStore((s) => s.gitIntegration);
+    const showGitDecorations = usePreferencesStore(
+      (s) => s.explorerGitDecorations,
+    );
+    const gitDecorations = gitIntegration && showGitDecorations;
     const { lookup: lookupGitStatus } = useGitStatus(
       rootPath,
       gitDecorations ? gitStatus : null,

@@ -3,8 +3,15 @@ import {
   type GitRepoInfo,
   type GitStatusSnapshot,
 } from "@/modules/ai/lib/native";
+import { recordAudit } from "@/lib/audit";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  automaticRemoteActionAllowed,
+  type GitRemoteAction,
+  remoteActionAuditDetail,
+} from "./gitSafety";
 
 const AUTO_FETCH_THROTTLE_MS = 5 * 60_000;
 const AUTO_FETCH_LRU_LIMIT = 16;
@@ -23,7 +30,12 @@ export type SourceControlRemoteActionResult = {
   ok: boolean;
   action: SourceControlRemoteAction | null;
   error?: string;
-  blocked?: "diverged" | "missing-upstream" | "no-repo";
+  blocked?:
+    | "diverged"
+    | "missing-upstream"
+    | "no-repo"
+    | "approval-required"
+    | "integration-disabled";
 };
 
 export type SourceControlSummary = {
@@ -47,6 +59,7 @@ export type SourceControlSummary = {
   }) => Promise<void>;
   runRemoteAction: (
     mode?: SourceControlRemoteActionMode,
+    options?: { approval?: "confirmed" | "automatic" },
   ) => Promise<SourceControlRemoteActionResult>;
 };
 
@@ -219,6 +232,10 @@ export function useSourceControl(
 ): SourceControlSummary {
   const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
   const workspaceKey = workspaceScopeKey(workspaceEnv);
+  const gitIntegration = usePreferencesStore((s) => s.gitIntegration);
+  const gitAutoFetch = usePreferencesStore((s) => s.gitAutoFetch);
+  const gitAutoFetchRef = useRef(gitAutoFetch);
+  const active = enabled && gitIntegration;
   const [state, setState] = useState<SourceControlSummaryState>({
     contextPath: null,
     repo: null,
@@ -245,8 +262,12 @@ export function useSourceControl(
   }, [state]);
 
   useEffect(() => {
-    enabledRef.current = enabled;
-  }, [enabled]);
+    enabledRef.current = active;
+  }, [active]);
+
+  useEffect(() => {
+    gitAutoFetchRef.current = gitAutoFetch;
+  }, [gitAutoFetch]);
 
   useEffect(() => {
     if (resetWorkspaceKeyRef.current === workspaceKey) return;
@@ -383,6 +404,7 @@ export function useSourceControl(
         let nextRemoteError = stateRef.current.lastRemoteError;
         const shouldAutoFetch =
           repo.upstream &&
+          automaticRemoteActionAllowed("fetch", gitAutoFetchRef.current) &&
           remoteMode !== "never" &&
           (remoteMode === "always" ||
             Date.now() -
@@ -456,8 +478,12 @@ export function useSourceControl(
   const runRemoteAction = useCallback(
     async (
       mode: SourceControlRemoteActionMode = "contextual",
+      options?: { approval?: "confirmed" | "automatic" },
     ): Promise<SourceControlRemoteActionResult> => {
       const { repo, status } = stateRef.current;
+      if (!gitIntegration) {
+        return { ok: false, action: null, blocked: "integration-disabled" };
+      }
       if (!repo || !status) {
         return { ok: false, action: null, blocked: "no-repo" };
       }
@@ -468,6 +494,28 @@ export function useSourceControl(
       const action = mode === "contextual" ? getContextualAction(status) : mode;
       if (!action) {
         return { ok: false, action: null, blocked: "diverged" };
+      }
+
+      // Nothing leaves the machine without the user's confirmation. The only
+      // exception is the throttled background fetch, which has its own
+      // opt-in and may only refresh remote refs.
+      const approval = options?.approval;
+      if (approval === "automatic") {
+        if (!automaticRemoteActionAllowed(action, gitAutoFetchRef.current)) {
+          return { ok: false, action, blocked: "approval-required" };
+        }
+      } else if (approval !== "confirmed") {
+        return { ok: false, action, blocked: "approval-required" };
+      }
+
+      const approvalDetail = remoteActionAuditDetail({
+        action: action as GitRemoteAction,
+        repoRoot: repo.repoRoot,
+        upstream: status.upstream,
+        branch: status.branch ?? null,
+      });
+      if (approval === "confirmed") {
+        recordAudit("git-remote", "allowed", approvalDetail);
       }
 
       setState((current) => ({ ...current, busyAction: action }));
@@ -493,6 +541,7 @@ export function useSourceControl(
         return { ok: true, action };
       } catch (error) {
         const message = normalizeError(error);
+        recordAudit("git-remote", "failed", `${approvalDetail} error=${message}`);
         if (isCurrentContext()) {
           setState((current) => ({ ...current, lastRemoteError: message }));
           await refresh({ remote: "never" }).catch(() => {});
@@ -502,11 +551,11 @@ export function useSourceControl(
         setState((current) => ({ ...current, busyAction: null }));
       }
     },
-    [refresh],
+    [gitIntegration, refresh],
   );
 
   useEffect(() => {
-    if (!enabled) {
+    if (!active) {
       requestIdRef.current++;
       setState({
         contextPath: null,
@@ -550,10 +599,10 @@ export function useSourceControl(
         window.clearTimeout(idle as number);
       }
     };
-  }, [refresh, contextPath, enabled]);
+  }, [refresh, contextPath, active]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!active) return;
     let timer = 0;
     const onFocus = () => {
       if (timer) window.clearTimeout(timer);
@@ -569,7 +618,7 @@ export function useSourceControl(
       window.removeEventListener("focus", onFocus);
       if (timer) window.clearTimeout(timer);
     };
-  }, [refresh, enabled]);
+  }, [refresh, active]);
 
   return useMemo<SourceControlSummary>(
     () => ({

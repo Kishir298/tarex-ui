@@ -48,6 +48,8 @@ import {
   COMPACT_ITEM,
 } from "@/modules/explorer/lib/menuItemClass";
 import { joinPath } from "@/modules/explorer/lib/useFileTree";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { setGitIntegration } from "@/modules/settings/store";
 import {
   AiContentGenerator02Icon,
   Alert02Icon,
@@ -76,6 +78,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { remoteActionApprovalCopy } from "./gitSafety";
 import {
   repositoryTargetIsPending,
   type SourceControlRepositoryTarget,
@@ -398,6 +401,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   onFollowRepositoryContext,
 }: Props) {
   const scm = useSourceControlPanel(open, sourceControl, onOpenDiff);
+  const gitIntegration = usePreferencesStore((s) => s.gitIntegration);
+  const remoteApprovalCopy = scm.pendingRemoteApproval
+    ? remoteActionApprovalCopy(scm.pendingRemoteApproval)
+    : null;
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -514,12 +521,12 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   }, [scm]);
 
   const handleFetch = useCallback(() => {
-    void sourceControl.runRemoteAction("fetch");
-  }, [sourceControl]);
+    scm.requestRemoteAction("fetch");
+  }, [scm]);
 
   const handlePull = useCallback(() => {
-    void sourceControl.runRemoteAction("pull");
-  }, [sourceControl]);
+    scm.requestRemoteAction("pull");
+  }, [scm]);
 
   const rows = useMemo<RowDescriptor[]>(() => {
     const result: RowDescriptor[] = [];
@@ -673,6 +680,26 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   );
 
   if (!open) return null;
+
+  if (!gitIntegration) {
+    return (
+      <aside className="flex h-full min-w-0 flex-col [contain:layout_style]">
+        <PanelCenter
+          title="Git integration is off"
+          body="Tarex reads your repository only after you turn this on. Local status, diffs, staging and commits stay on this machine. Fetch, pull and push ask for confirmation every time."
+          action={
+            <Button
+              size="xs"
+              className="h-7 cursor-pointer text-[11.5px] font-semibold"
+              onClick={() => void setGitIntegration(true)}
+            >
+              Enable Git integration
+            </Button>
+          }
+        />
+      </aside>
+    );
+  }
 
   const fetchBusy = sourceControl.busyAction === "fetch";
   const pullBusy = sourceControl.busyAction === "pull";
@@ -1040,6 +1067,30 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           </>
         ) : null}
       </aside>
+
+      <AlertDialog
+        open={scm.pendingRemoteApproval !== null}
+        onOpenChange={(o) => {
+          if (!o) scm.cancelRemoteAction();
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{remoteApprovalCopy?.title}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {remoteApprovalCopy?.description}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => scm.cancelRemoteAction()}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction onClick={() => void scm.confirmRemoteAction()}>
+              {remoteApprovalCopy?.confirmLabel}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={scm.pendingDiscard !== null}

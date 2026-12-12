@@ -161,6 +161,10 @@ export type Preferences = {
   editorWordWrap: boolean;
   editorWordWrapColumn: number;
   showHidden: boolean;
+  /** Explicit opt-in for every Git feature (panels, decorations, commands). */
+  gitIntegration: boolean;
+  /** Background fetch is a network request, so it needs its own opt-in. */
+  gitAutoFetch: boolean;
   explorerGitDecorations: boolean;
   terminalRenderer: "auto" | "webgl";
   terminalSuggestions: boolean;
@@ -262,6 +266,8 @@ const KEY_EDITOR_WORD_WRAP_COLUMN = "editorWordWrapColumn";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
+const KEY_GIT_INTEGRATION = "gitIntegration";
+const KEY_GIT_AUTO_FETCH = "gitAutoFetch";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SUGGESTIONS = "terminalSuggestions";
 const KEY_CUSTOM_TERMINAL_PROMPTS = "customTerminalPrompts";
@@ -357,6 +363,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorWordWrap: false,
   editorWordWrapColumn: EDITOR_WORD_WRAP_COLUMN_DEFAULT,
   showHidden: false,
+  gitIntegration: false,
+  gitAutoFetch: false,
   explorerGitDecorations: true,
   terminalRenderer: "auto",
   terminalSuggestions: true,
@@ -521,6 +529,8 @@ export async function loadPreferences(): Promise<Preferences> {
       get<boolean>(KEY_SHOW_HIDDEN) ??
       get<boolean>(LEGACY_KEY_SHOW_HIDDEN_DIRS) ??
       DEFAULT_PREFERENCES.showHidden,
+    gitIntegration: get<boolean>(KEY_GIT_INTEGRATION) === true,
+    gitAutoFetch: get<boolean>(KEY_GIT_AUTO_FETCH) === true,
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
@@ -825,6 +835,19 @@ export async function setExplorerGitDecorations(value: boolean): Promise<void> {
   await writePref(KEY_EXPLORER_GIT_DECORATIONS, value);
 }
 
+/** Git is opt-in; only an explicit `true` turns it on. */
+export function coerceGitIntegration(value: unknown): boolean {
+  return value === true;
+}
+
+export async function setGitIntegration(value: boolean): Promise<void> {
+  await writePref(KEY_GIT_INTEGRATION, coerceGitIntegration(value));
+}
+
+export async function setGitAutoFetch(value: boolean): Promise<void> {
+  await writePref(KEY_GIT_AUTO_FETCH, value === true);
+}
+
 export async function setTerminalSuggestions(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_SUGGESTIONS, value);
 }
@@ -1040,6 +1063,8 @@ export async function onPreferencesChange(
     [KEY_EDITOR_WORD_WRAP_COLUMN]: "editorWordWrapColumn",
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
+    [KEY_GIT_INTEGRATION]: "gitIntegration",
+    [KEY_GIT_AUTO_FETCH]: "gitAutoFetch",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_TERMINAL_SUGGESTIONS]: "terminalSuggestions",
     [KEY_CUSTOM_TERMINAL_PROMPTS]: "customTerminalPrompts",

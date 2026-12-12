@@ -16,8 +16,14 @@ import {
   invalidateRepoDiffs,
   workingDiffKey,
 } from "@/modules/editor/lib/diffCache";
+import { recordAudit } from "@/lib/audit";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type GitRemoteAction,
+  type GitRemoteApproval,
+  remoteActionAuditDetail,
+} from "./gitSafety";
 import type { SourceControlSummary } from "./useSourceControl";
 
 type PanelState = "closed" | "loading" | "no-repo" | "ready" | "error";
@@ -94,6 +100,7 @@ type SourceControlPanelState = {
   stagedEmptyText: string;
   unstagedEmptyText: string;
   pendingDiscard: PendingDiscard | null;
+  pendingRemoteApproval: GitRemoteApproval | null;
   setCommitMessage: (value: string) => void;
   refresh: () => Promise<void>;
   selectEntry: (entry: SourceControlEntry) => Promise<void>;
@@ -112,6 +119,9 @@ type SourceControlPanelState = {
   generateCommitMessage: () => Promise<void>;
   commit: () => Promise<void>;
   push: () => Promise<void>;
+  requestRemoteAction: (action: GitRemoteAction) => void;
+  confirmRemoteAction: () => Promise<void>;
+  cancelRemoteAction: () => void;
 };
 
 function normalizeError(error: unknown): string {
@@ -403,6 +413,8 @@ export function useSourceControlPanel(
     | { scope: "all"; entries: SourceControlEntry[] }
     | null
   >(null);
+  const [pendingRemoteAction, setPendingRemoteAction] =
+    useState<GitRemoteAction | null>(null);
   const selectedRef = useRef<DiffSelection | null>(null);
   const reconcileTimerRef = useRef(0);
 
@@ -958,21 +970,79 @@ export function useSourceControlPanel(
     }
   }, [commitMessage, repo, summary]);
 
-  const push = useCallback(async () => {
-    if (!repo) return;
-    setActionMessage(null);
-    setActionError(null);
-    const result = await summary.runRemoteAction("push");
-    if (result.ok) {
-      setActionMessage(
-        status?.upstream ? `Pushed to ${status.upstream}` : "Push completed",
+  const requestRemoteAction = useCallback(
+    (action: GitRemoteAction) => {
+      if (!repo) return;
+      setActionMessage(null);
+      setActionError(null);
+      setPendingRemoteAction(action);
+    },
+    [repo],
+  );
+
+  const runApprovedRemoteAction = useCallback(
+    async (action: GitRemoteAction) => {
+      setPendingRemoteAction(null);
+      setActionMessage(null);
+      setActionError(null);
+      const result = await summary.runRemoteAction(action, {
+        approval: "confirmed",
+      });
+      if (result.ok) {
+        if (action === "push") {
+          setActionMessage(
+            status?.upstream ? `Pushed to ${status.upstream}` : "Push completed",
+          );
+        } else if (action === "fetch") {
+          setActionMessage("Fetched from the remote.");
+        } else {
+          setActionMessage("Pulled from the remote.");
+        }
+        return;
+      }
+      if (result.error) {
+        setActionError(result.error);
+      } else if (result.blocked === "approval-required") {
+        setActionError("The remote action was not approved.");
+      }
+    },
+    [status?.upstream, summary],
+  );
+
+  const confirmRemoteAction = useCallback(async () => {
+    if (!pendingRemoteAction) return;
+    await runApprovedRemoteAction(pendingRemoteAction);
+  }, [pendingRemoteAction, runApprovedRemoteAction]);
+
+  const cancelRemoteAction = useCallback(() => {
+    if (pendingRemoteAction && repo) {
+      recordAudit(
+        "git-remote",
+        "denied",
+        remoteActionAuditDetail({
+          action: pendingRemoteAction,
+          repoRoot: repo.repoRoot,
+          upstream: status?.upstream ?? null,
+          branch: status?.branch ?? null,
+        }),
       );
-      return;
     }
-    if (result.error) {
-      setActionError(result.error);
-    }
-  }, [repo, status?.upstream, summary]);
+    setPendingRemoteAction(null);
+  }, [pendingRemoteAction, repo, status]);
+
+  const push = useCallback(async () => {
+    requestRemoteAction("push");
+  }, [requestRemoteAction]);
+
+  const pendingRemoteApproval = useMemo<GitRemoteApproval | null>(() => {
+    if (!pendingRemoteAction || !repo) return null;
+    return {
+      action: pendingRemoteAction,
+      repoRoot: repo.repoRoot,
+      upstream: status?.upstream ?? null,
+      branch: status?.branch ?? null,
+    };
+  }, [pendingRemoteAction, repo, status]);
 
   const pendingDiscardView = useMemo<PendingDiscard | null>(() => {
     if (!pendingDiscard) return null;
@@ -1016,6 +1086,7 @@ export function useSourceControlPanel(
     stagedEmptyText,
     unstagedEmptyText,
     pendingDiscard: pendingDiscardView,
+    pendingRemoteApproval,
     setCommitMessage,
     refresh,
     selectEntry,
@@ -1034,5 +1105,8 @@ export function useSourceControlPanel(
     generateCommitMessage,
     commit,
     push,
+    requestRemoteAction,
+    confirmRemoteAction,
+    cancelRemoteAction,
   };
 }

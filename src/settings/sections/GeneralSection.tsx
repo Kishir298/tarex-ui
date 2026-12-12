@@ -23,6 +23,8 @@ import {
   setDefaultWorkspaceEnv,
   setEfficiencyMode,
   setExplorerGitDecorations,
+  setGitAutoFetch,
+  setGitIntegration,
   setRestoreWindowState,
   setShowHidden,
   setTerminalCursorBlink,
@@ -97,6 +99,8 @@ export function GeneralSection() {
   const efficiencyMode = usePreferencesStore((s) => s.efficiencyMode);
   const [efficiencyNote, setEfficiencyNote] = useState("");
   const showHidden = usePreferencesStore((s) => s.showHidden);
+  const gitIntegration = usePreferencesStore((s) => s.gitIntegration);
+  const gitAutoFetch = usePreferencesStore((s) => s.gitAutoFetch);
   const explorerGitDecorations = usePreferencesStore(
     (s) => s.explorerGitDecorations,
   );
@@ -251,11 +255,31 @@ export function GeneralSection() {
           />
         </SettingRow>
         <SettingRow
+          title="Git integration"
+          description="Read repository status, diffs, staging and commits. Off by default. Remote actions (fetch, pull, push) always ask for confirmation, and Tarex never contacts a remote by itself."
+        >
+          <Switch
+            checked={gitIntegration}
+            onCheckedChange={(v) => void setGitIntegration(v)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Fetch in the background"
+          description="Refresh remote branches at most every five minutes while the Source Control panel is open. Leave this off to keep Tarex offline until you fetch or pull yourself."
+        >
+          <Switch
+            checked={gitAutoFetch}
+            disabled={!gitIntegration}
+            onCheckedChange={(v) => void setGitAutoFetch(v)}
+          />
+        </SettingRow>
+        <SettingRow
           title="Git decorations"
-          description="Tint changed files and dim gitignored entries in the file explorer."
+          description="Tint changed files and dim gitignored entries in the file explorer. Needs Git integration."
         >
           <Switch
             checked={explorerGitDecorations}
+            disabled={!gitIntegration}
             onCheckedChange={(v) => void setExplorerGitDecorations(v)}
           />
         </SettingRow>

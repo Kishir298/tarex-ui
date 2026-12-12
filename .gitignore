@@ -54,3 +54,9 @@ credentials.json
 
 # Agent tooling state (project id, local session data)
 .freebuff/
+
+# Development Tarex release outputs and local upload tokens
+scripts/dev-release-out/
+*.gh-token
+.tarex-dev-token
+

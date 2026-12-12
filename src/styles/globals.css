@@ -87,6 +87,11 @@
     --sidebar-accent-foreground: #142321;
     --sidebar-border: rgba(20, 35, 33, 0.12);
     --sidebar-ring: #0f766e;
+    --tarex-indent-guide: rgba(20, 35, 33, 0.18);
+    --tarex-bracket-0: #a16207;
+    --tarex-bracket-1: #2f6bb5;
+    --tarex-bracket-2: #8a4fb5;
+    --tarex-bracket-3: #0f766e;
 }
 
 .dark {
@@ -121,6 +126,11 @@
     --sidebar-accent-foreground: #d7e6e3;
     --sidebar-border: #25413f;
     --sidebar-ring: #f0b35a;
+    --tarex-indent-guide: rgba(215, 230, 227, 0.16);
+    --tarex-bracket-0: #f0b35a;
+    --tarex-bracket-1: #67a9ff;
+    --tarex-bracket-2: #b98ce0;
+    --tarex-bracket-3: #5ce1c6;
 }
 
 @layer base {

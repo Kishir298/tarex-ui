@@ -9,6 +9,7 @@ import { search } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { chromeTheme } from "./chromeTheme";
+import { visualGuides } from "./visualGuides";
 
 // Compartments allow runtime reconfiguration without rebuilding state.
 export const languageCompartment = new Compartment();
@@ -63,6 +64,8 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
   // Theme palettes only style the tags they declare. The fallback keeps every
   // other tag readable, and keeps grammar colours alive if an LSP attaches.
   syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+  // Indent guides, bracket-pair colours and CSS/HTML colour swatches.
+  visualGuides,
   EditorView.theme({
     "&, &.cm-editor, &.cm-editor.cm-focused": {
       backgroundColor: "transparent !important",

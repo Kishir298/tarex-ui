@@ -380,6 +380,35 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md`.
 - No GUI inspection and no application launch: the popup and the editor
   decorations are type-checked and unit-tested only
 
+## Phase 12 - Git opt-in, remote approval and Development Tarex releases (2026-12-12)
+
+Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
+
+- [x] `source-control/gitSafety.ts`: pure policy for remote actions, background
+      fetch and audit lines; 8 tests
+- [x] `gitIntegration` and `gitAutoFetch` preferences (both default `false`)
+      with coercer and tests
+- [x] `useSourceControl` refuses every remote action without an explicit
+      approval, records `allowed` / `denied` / `failed` in the audit log, and
+      no longer fetches in the background unless `gitAutoFetch` is on
+- [x] Source Control panel: opt-in screen, confirmation dialog for fetch, pull
+      and push
+- [x] Explorer and file-tree decorations follow `gitIntegration`
+- [x] Settings > General: Git integration, background fetch, decorations
+- [x] `scripts/dev-release.mjs` + `scripts/dev-release.check.mjs` (5 tests):
+      dry-run default, `dev-*` tags only, prerelease, never latest, refuses
+      `latest.json`, verifies uploads
+- [x] `.gitignore` covers `scripts/dev-release-out/`, `*.gh-token`,
+      `.tarex-dev-token`
+
+### Verification (2026-12-12, Windows 11)
+
+- `pnpm check-types`: pass
+- Focused runs: `gitSafety.test.ts` 8/8, `gitPreferences.test.ts` 2/2,
+  source-control suite 29/29, `node --test scripts/dev-release.check.mjs` 5/5
+- Full results are recorded in the audit report
+- Rust: not run (no `cargo` on this workstation); no Rust file changed
+
 ## Known issues / follow-ups
 
 - `pnpm audit --prod` is clean (`3b57d7f`). CI now fails on a high-severity

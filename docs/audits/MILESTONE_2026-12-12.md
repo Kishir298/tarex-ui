@@ -88,6 +88,57 @@ Run on Windows 11, Node 24.22.1, pnpm 11.9.0.
 | `node --test scripts/release.check.mjs` | 3/3 pass |
 | `cargo check`, `cargo test`, `cargo clippy` | not run: `cargo` is not installed on this workstation |
 
+## Second pass: Git boundary and Development Tarex releases
+
+This pass closed the two gaps the first pass named in the workstreams but did
+not implement: Git was always on, remote Git actions had no approval step, and
+nothing in the repository published a Development Tarex build.
+
+### Git is opt-in and remote actions need approval
+
+- `gitIntegration` and `gitAutoFetch` are new preferences, both default `false`.
+  A fresh install makes no Git call at all: the Source Control panel shows an
+  enable screen, the file explorer has no decorations, and the hook stops
+  refreshing.
+- `src/modules/source-control/gitSafety.ts` (new, pure): action labels, the
+  approval copy, the rule that only a throttled background fetch may run
+  without a fresh confirmation, and the audit detail line. 8 tests in
+  `gitSafety.test.ts`.
+- `useSourceControl.runRemoteAction` now requires `approval: "confirmed"` for
+  fetch, pull and push. Without it the call returns
+  `blocked: "approval-required"` and nothing runs. The background fetch path
+  returns the same block unless `gitAutoFetch` is on, and it can only fetch.
+- Every confirmed action is written to the audit log as `git-remote`
+  (`allowed`, then `failed` if the command throws); cancelling the dialog
+  records `denied`.
+- The panel renders an `AlertDialog` with the upstream and branch before the
+  action, and both the panel buttons and the footer Push button go through it.
+- Decorations in `FileExplorer`, `useFileTree` and the App wiring check
+  `gitIntegration` before using Git status.
+
+### Development Tarex releases
+
+- `scripts/dev-release.mjs` (`pnpm release:dev`) creates a GitHub release for a
+  Development Tarex build and uploads its assets, then verifies the uploaded
+  names and sizes. It is a dry run unless `--confirm` is passed.
+- Isolation is enforced by construction: the tag must match `dev-*`, the
+  release is always a prerelease, `make_latest` is `false`, and an asset named
+  `latest.json` is refused, so no Stable Tarex install can be offered this
+  build. The updater channel in a development build is already empty.
+- The token comes from `TAREX_DEV_GITHUB_TOKEN` or `GITHUB_TOKEN` and is never
+  printed. `scripts/dev-release.check.mjs` covers tag rules, argument parsing,
+  empty files, manifest refusal, checksums and upload verification (5 tests).
+- No workflow was added: publishing a development build needs the maintainer's
+  own authorisation, so the tool stays a local command.
+
+### Regression tests added in this pass
+
+| Area | Tests |
+| --- | --- |
+| Remote action policy | `gitSafety.test.ts` 8 |
+| Git preferences | `gitPreferences.test.ts` 2 |
+| Development release planning | `scripts/dev-release.check.mjs` 5 |
+
 ## Outstanding limitations
 
 - The Rust change (`updater_supported`) is not compiled locally; CI is the
@@ -108,3 +159,15 @@ Run on Windows 11, Node 24.22.1, pnpm 11.9.0.
   authorisation.
 - The milestone asked for sub-agents; this environment has no sub-agent tool,
   so the work was done in one session.
+- The Git opt-in screen, the approval dialog and the settings switches were not
+  viewed in the running application. They are type-checked and their policy is
+  unit-tested only.
+- The approval gate is in the renderer, which is the same trust boundary the
+  rest of the UI has. A compromised webview could call `git_push` directly; the
+  native command still checks the workspace registry, but it has no approval
+  state of its own. Moving the approval proof into Rust (a session token like
+  the agent shells use) is the next step for a hard boundary.
+- `scripts/dev-release.mjs` was tested against local pure functions, never
+  against the GitHub API: its network paths (release creation, asset upload)
+  were not executed.
+- No Development Tarex build was produced or published in this pass.

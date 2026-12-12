@@ -107,6 +107,8 @@ need one manual installation of Tarex UI 0.1.0 or later.
 - **PROJECT:** the active folder's files stay available beside the workspace. Click a file to open it, or switch to Changes to review the current Git branch and file diffs. The file list also works outside Git repositories.
 - **ACTIVITY:** live terminal/agent sessions and app-managed background jobs. Sessions needing attention appear first; selecting a row focuses that terminal. Jobs expose bounded output and a Stop action. Git changes, Web preview, and AI agent buttons open their existing workspace views.
 
+Git support is optional. Turn on **Git integration** in CONFIG → General to get the Changes panel, file tints, diffs, staging and commits; it is off on a fresh install. Remote actions (fetch, pull, push) ask for confirmation every time, and background fetching stays off until you enable it. Approvals and refusals are recorded in the local audit log.
+
 Shells and filesystem operations run through Rust. CPU, memory, process, and disk
 counters come from native system APIs. Project files use native directory listings
 and filesystem notifications. Git changes refresh while that view is visible.

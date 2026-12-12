@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, emitTo } from "@tauri-apps/api/event";
 import { Window } from "@tauri-apps/api/window";
@@ -6,13 +7,23 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { subscribeWindowPresentation } from "@/modules/terminal/ghostty/windowPresentation";
+import {
+  NO_REMINDER,
+  parseReminder,
+  postpone,
+  shouldOfferUpdate,
+  skip,
+  type UpdateReminder,
+} from "./updatePolicy";
 
 const CHECK_EVENT = "tarex:updater:check";
 const LAST_CHECK = "tarex:updater:last-check";
+const REMINDER = "tarex:updater:reminder";
 const INTERVAL = 30 * 60 * 1000;
 
 export type UpdaterStatus =
   | { kind: "idle" | "checking" | "uptodate" | "manual" | "installing" }
+  | { kind: "available"; version: string; body?: string }
   | {
       kind: "downloading";
       version: string;
@@ -29,6 +40,26 @@ export async function requestUpdateCheck(): Promise<void> {
   await main?.setFocus();
 }
 
+function readReminder(): UpdateReminder {
+  try {
+    return parseReminder(localStorage.getItem(REMINDER));
+  } catch {
+    return NO_REMINDER;
+  }
+}
+
+function writeReminder(next: UpdateReminder): void {
+  try {
+    if (next.skippedVersion === null && next.postponedUntil === null) {
+      localStorage.removeItem(REMINDER);
+      return;
+    }
+    localStorage.setItem(REMINDER, JSON.stringify(next));
+  } catch {
+    /* Reminder storage is best-effort; a check never depends on it. */
+  }
+}
+
 export function useUpdater() {
   const [status, setStatus] = useState<UpdaterStatus>({ kind: "idle" });
   const [open, setOpen] = useState(false);
@@ -36,6 +67,13 @@ export function useUpdater() {
   const busy = useRef(false);
   const alive = useRef(true);
   const supported = useRef<Promise<boolean> | null>(null);
+  const installed = useRef<Promise<string> | null>(null);
+
+  const releaseCandidate = useCallback(async () => {
+    const candidate = update.current;
+    update.current = null;
+    await candidate?.close().catch(() => {});
+  }, []);
 
   const runCheck = useCallback(
     async ({ manual = false }: { manual?: boolean } = {}) => {
@@ -71,6 +109,8 @@ export function useUpdater() {
         } catch {
           /* Checking does not require storage. */
         }
+        installed.current ??= getVersion();
+        const installedVersion = await installed.current;
         const candidate = await check({ timeout: 20_000 });
         if (!alive.current) {
           await candidate?.close();
@@ -80,58 +120,80 @@ export function useUpdater() {
           setStatus({ kind: "uptodate" });
           return;
         }
-        update.current = candidate;
-        let downloaded = 0,
-          total: number | null = null,
-          lastProgress = 0;
-        setStatus({
-          kind: "downloading",
-          version: candidate.version,
-          downloaded,
-          contentLength: total,
+        const offer = shouldOfferUpdate({
+          installedVersion,
+          candidateVersion: candidate.version,
+          reminder: readReminder(),
+          now: Date.now(),
         });
-        await candidate.download(
-          (event) => {
-            if (event.event === "Started")
-              total = event.data.contentLength ?? null;
-            if (event.event === "Progress")
-              downloaded += event.data.chunkLength;
-            if (alive.current && Date.now() - lastProgress >= 100) {
-              lastProgress = Date.now();
-              setStatus({
-                kind: "downloading",
-                version: candidate.version,
-                downloaded,
-                contentLength: total,
-              });
-            }
-          },
-          { timeout: 300_000 },
-        );
-        // download() resolves only after native signature and signed-version verification.
-        if (alive.current) {
-          setStatus({
-            kind: "ready",
-            version: candidate.version,
-            body: candidate.body,
-          });
-          if (!manual)
-            toast.info(`Tarex UI ${candidate.version} is ready`, {
-              duration: 15000,
-              action: { label: "Review update", onClick: () => setOpen(true) },
-            });
+        if (!offer && !manual) {
+          await candidate.close().catch(() => {});
+          setStatus({ kind: "idle" });
+          return;
         }
+        update.current = candidate;
+        setStatus({
+          kind: "available",
+          version: candidate.version,
+          body: candidate.body,
+        });
+        if (!manual) setOpen(true);
       } catch (error) {
-        await update.current?.close().catch(() => {});
-        update.current = null;
+        await releaseCandidate();
         supported.current = null;
         if (alive.current) setStatus({ kind: "error", message: String(error) });
       } finally {
         busy.current = false;
       }
     },
-    [],
+    [releaseCandidate],
   );
+
+  const download = useCallback(async () => {
+    if (status.kind !== "available" || !update.current || busy.current) return;
+    const candidate = update.current;
+    busy.current = true;
+    try {
+      let downloaded = 0;
+      let total: number | null = null;
+      let lastProgress = 0;
+      setStatus({
+        kind: "downloading",
+        version: candidate.version,
+        downloaded,
+        contentLength: total,
+      });
+      await candidate.download(
+        (event) => {
+          if (event.event === "Started") total = event.data.contentLength ?? null;
+          if (event.event === "Progress") downloaded += event.data.chunkLength;
+          if (alive.current && Date.now() - lastProgress >= 100) {
+            lastProgress = Date.now();
+            setStatus({
+              kind: "downloading",
+              version: candidate.version,
+              downloaded,
+              contentLength: total,
+            });
+          }
+        },
+        { timeout: 300_000 },
+      );
+      // download() resolves only after native signature and signed-version verification.
+      if (alive.current)
+        setStatus({
+          kind: "ready",
+          version: candidate.version,
+          body: candidate.body,
+        });
+    } catch (error) {
+      await releaseCandidate();
+      supported.current = null;
+      if (alive.current) setStatus({ kind: "error", message: String(error) });
+    } finally {
+      busy.current = false;
+    }
+  }, [releaseCandidate, status.kind]);
 
   const install = useCallback(
     async (beforeInstall: () => Promise<void>) => {
@@ -150,6 +212,22 @@ export function useUpdater() {
       }
     },
     [status.kind],
+  );
+
+  const postponeUpdate = useCallback(() => {
+    writeReminder(postpone(Date.now()));
+    setOpen(false);
+    setStatus({ kind: "idle" });
+  }, []);
+
+  const skipUpdate = useCallback(
+    (version: string) => {
+      writeReminder(skip(version));
+      setOpen(false);
+      setStatus({ kind: "idle" });
+      toast.info(`Tarex UI ${version} will not be offered again.`);
+    },
+    [],
   );
 
   useEffect(() => {
@@ -174,15 +252,18 @@ export function useUpdater() {
       off();
       clearTimeout(timer);
       void pending.then((unlisten) => unlisten());
-      void update.current?.close().catch(() => {});
+      void releaseCandidate();
     };
-  }, [runCheck]);
+  }, [releaseCandidate, runCheck]);
 
   return {
     status,
     open,
     check: runCheck,
+    download,
     install,
-    dismiss: () => setOpen(false),
+    close: () => setOpen(false),
+    postpone: postponeUpdate,
+    skipVersion: skipUpdate,
   };
 }

@@ -161,9 +161,22 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
+/// A development instance is never offered a stable update, and a Linux build
+/// outside an AppImage cannot self-update.
+fn updates_enabled(dev_instance: bool, linux_appimage: bool) -> bool {
+    !dev_instance && (!cfg!(target_os = "linux") || linux_appimage)
+}
+
+fn development_instance() -> bool {
+    std::env::var_os("TAREX_DEV_INSTANCE").is_some_and(|value| value != "0")
+}
+
 #[tauri::command]
 fn updater_supported() -> bool {
-    !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some()
+    updates_enabled(
+        development_instance(),
+        std::env::var_os("APPIMAGE").is_some(),
+    )
 }
 
 /// Logs stay local: the app's own log directory always, stdout only for debug
@@ -200,6 +213,19 @@ fn target_kinds_for(stdout: bool) -> Vec<tauri_plugin_log::TargetKind> {
 
 #[cfg(test)]
 mod updater_config_tests {
+    use super::updates_enabled;
+
+    #[test]
+    fn a_development_instance_never_receives_stable_updates() {
+        assert!(!updates_enabled(true, true));
+    }
+
+    #[test]
+    fn a_stable_build_uses_the_platform_rule() {
+        assert!(updates_enabled(false, true));
+        assert_eq!(updates_enabled(false, false), !cfg!(target_os = "linux"));
+    }
+
     #[test]
     fn updater_requires_signed_versions_from_the_fork_release_channel() {
         let config: serde_json::Value =

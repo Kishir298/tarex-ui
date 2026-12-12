@@ -62,12 +62,17 @@ version. The DEB and RPM packages are plain downloads with no updater path.
 
 ### Automatic Updates
 
-macOS, Windows, and Linux AppImage builds check for updates automatically while
-the window is visible, at most every 30 minutes. New packages download in the
-background and their signature and signed version are verified before use.
-Choose **Review update → Install & restart** when ready. Installation waits until
-edited files are saved and running terminal commands and drafts are finished.
-**CONFIG → About → Check for updates** opens the same updater manually.
+macOS, Windows, and Linux AppImage builds check the stable release channel
+automatically while the window is visible, at most every 30 minutes. When a
+newer stable release exists, a popup shows the new version and its release
+notes. Choose **Update now**, **Remind me later**, or **Skip this version**.
+Closing the popup postpones it for 24 hours, and a skipped version is never
+offered again. Downloading starts only after **Update now**, and the package
+signature and signed version are verified before installation is offered.
+Installation waits until edited files are saved and running terminal commands
+and drafts are finished. Development instances and pre-release versions are
+never offered a stable update. **CONFIG → About → Check for updates** opens the
+same updater manually.
 
 DEB/RPM installations use their package manager instead. Existing Terex builds
 need one manual installation of Tarex UI 0.1.0 or later.

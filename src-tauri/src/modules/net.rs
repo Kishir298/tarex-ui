@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -8,6 +9,85 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+
+/// Renderer-visible name of the Rust-owned allowlist of private-network hosts.
+/// Listed in [`crate::modules::fs::protect`] so no `fs_*` command can rewrite
+/// it.
+const PRIVATE_HOSTS_FILE: &str = "private-network-hosts.json";
+
+fn private_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join(PRIVATE_HOSTS_FILE))
+        .map_err(|error| error.to_string())
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim().trim_matches(['[', ']']).to_ascii_lowercase()
+}
+
+fn host_is_listed(list: &[String], host: &str) -> bool {
+    let host = normalize_host(host);
+    list.iter().any(|entry| normalize_host(entry) == host)
+}
+
+/// Fail closed: a missing or unreadable file yields no grants.
+fn load_private_hosts(app: &AppHandle) -> Vec<String> {
+    let Ok(path) = private_hosts_path(app) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes).unwrap_or_default()
+}
+
+fn save_private_hosts(app: &AppHandle, list: &[String]) -> Result<(), String> {
+    let path = private_hosts_path(app)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(list).map_err(|error| error.to_string())?;
+    std::fs::write(&tmp, bytes).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|error| error.to_string())
+}
+
+/// A private or loopback destination needs the user's confirmation in a native
+/// dialog the first time it is used. The answer is remembered in a Rust-owned
+/// file, so a later request to the same host passes without asking again, but
+/// the renderer cannot grant itself a new private destination.
+fn confirm_private_host(app: &AppHandle, host: &str) -> Result<(), String> {
+    let host = normalize_host(host);
+    if host_is_listed(&load_private_hosts(app), &host) {
+        return Ok(());
+    }
+    let answer = app
+        .dialog()
+        .message(format!(
+            "Tarex wants to connect to a local or private network host:\n\n{host}\n\n\
+             Only allow this if you configured a local model or service at this address."
+        ))
+        .title("Private network access")
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show_with_result();
+    if answer != MessageDialogResult::Ok {
+        crate::modules::audit::record("net-private-host", "denied", &format!("host={host}"));
+        return Err(format!("access to private host \"{host}\" was declined"));
+    }
+    let mut list = load_private_hosts(app);
+    list.push(host.clone());
+    save_private_hosts(app, &list)?;
+    crate::modules::audit::record("net-private-host", "allowed", &format!("host={host}"));
+    Ok(())
+}
 
 const HEADER_BLOCKLIST: &[&str] = &[
     "host",
@@ -170,14 +250,15 @@ fn validate_url(url: &str, allow_private: bool) -> Result<reqwest::Url, String> 
     Ok(parsed)
 }
 
-/// Classify the host AND return safe IPs to pin reqwest's resolver to.
-/// Defeats DNS rebinding (second-lookup-returns-different-IP) by reusing
-/// exactly the addresses that passed `ip_kind`.
-async fn classify_and_collect_safe_ips(
+/// Filter resolved addresses down to the ones the caller may use and pin
+/// reqwest to exactly those, so a second DNS lookup cannot return a different
+/// address (DNS rebinding).
+fn collect_safe_ips(
     host: &str,
+    worst: IpKind,
+    ips: Vec<IpAddr>,
     allow_private: bool,
 ) -> Result<Vec<IpAddr>, String> {
-    let (worst, ips) = resolve_and_classify(host).await?;
     match worst {
         IpKind::BlockedMetadata => return Err(format!("host not allowed: {host}")),
         IpKind::Loopback | IpKind::Private if !allow_private => {
@@ -201,6 +282,24 @@ async fn classify_and_collect_safe_ips(
     Ok(safe)
 }
 
+/// Resolve, classify, ask the user when a private/loopback destination is
+/// involved, then return the pinned addresses.
+async fn approved_safe_ips(
+    app: &AppHandle,
+    host: &str,
+    allow_private: bool,
+) -> Result<Vec<IpAddr>, String> {
+    let (worst, ips) = resolve_and_classify(host).await?;
+    let touches_private = matches!(worst, IpKind::Loopback | IpKind::Private)
+        || ips
+            .iter()
+            .any(|ip| matches!(ip_kind(*ip), IpKind::Loopback | IpKind::Private));
+    if allow_private && touches_private {
+        confirm_private_host(app, host)?;
+    }
+    collect_safe_ips(host, worst, ips, allow_private)
+}
+
 fn sanitize_headers(headers: Option<HashMap<String, String>>) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::new();
     let Some(h) = headers else { return Ok(map) };
@@ -221,7 +320,7 @@ fn sanitize_headers(headers: Option<HashMap<String, String>>) -> Result<HeaderMa
 }
 
 #[tauri::command]
-pub async fn lm_ping(base_url: String) -> Result<u16, String> {
+pub async fn lm_ping(base_url: String, app: AppHandle) -> Result<u16, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("empty base url".into());
@@ -232,7 +331,7 @@ pub async fn lm_ping(base_url: String) -> Result<u16, String> {
         .host_str()
         .ok_or_else(|| "missing host".to_string())?
         .to_string();
-    let safe_ips = classify_and_collect_safe_ips(&host, true).await?;
+    let safe_ips = approved_safe_ips(&app, &host, true).await?;
 
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -359,6 +458,7 @@ fn redirect_follow(
 /// the client that owns the connection; the caller must keep it alive for as
 /// long as it reads the response body.
 async fn send_checked(
+    app: &AppHandle,
     method: &str,
     url: reqwest::Url,
     headers: Option<HashMap<String, String>>,
@@ -375,7 +475,7 @@ async fn send_checked(
             .host_str()
             .ok_or_else(|| "missing host".to_string())?
             .to_string();
-        let safe_ips = classify_and_collect_safe_ips(&host, allow_private).await?;
+        let safe_ips = approved_safe_ips(app, &host, allow_private).await?;
         let client = build_safe_client(&[(host, safe_ips)])?;
         let req = build_request(
             &client,
@@ -436,13 +536,14 @@ pub async fn ai_http_request(
     headers: Option<HashMap<String, String>>,
     body: Option<Vec<u8>>,
     allow_private_network: Option<bool>,
+    app: AppHandle,
 ) -> Result<HttpResponse, String> {
     let allow_private = allow_private_network.unwrap_or(false);
     let parsed = validate_url(&url, allow_private)?;
 
     // One code path for both commands so a redirect can never be validated
     // differently depending on which one called it.
-    let (client, resp) = send_checked(&method, parsed, headers, body, allow_private).await?;
+    let (client, resp) = send_checked(&app, &method, parsed, headers, body, allow_private).await?;
     // Keep the connection pool alive while the body is read.
     let _client = client;
 
@@ -480,6 +581,7 @@ pub async fn ai_http_stream(
     body: Option<Vec<u8>>,
     allow_private_network: Option<bool>,
     on_event: Channel<AiStreamEvent>,
+    app: AppHandle,
 ) -> Result<(), String> {
     let allow_private = allow_private_network.unwrap_or(false);
     let parsed = match validate_url(&url, allow_private) {
@@ -491,13 +593,14 @@ pub async fn ai_http_stream(
     };
     // One code path for both commands so a redirect can never be validated
     // differently depending on which one called it.
-    let (client, resp) = match send_checked(&method, parsed, headers, body, allow_private).await {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = on_event.send(AiStreamEvent::Error { message: e.clone() });
-            return Err(e);
-        }
-    };
+    let (client, resp) =
+        match send_checked(&app, &method, parsed, headers, body, allow_private).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = on_event.send(AiStreamEvent::Error { message: e.clone() });
+                return Err(e);
+            }
+        };
     // Held for as long as the response body streams.
     let _client = client;
 
@@ -849,5 +952,25 @@ mod tests {
         assert!(validate_url("http://user:pass@evil.example/", false).is_err());
         assert!(validate_url("http://metadata.google.internal/", false).is_err());
         assert!(validate_url("http://169.254.169.254/", false).is_ok());
+    }
+
+    #[test]
+    fn private_host_allowlist_matches_normalized_hosts() {
+        let list = vec![
+            "localhost".to_string(),
+            "[::1]".to_string(),
+            "192.168.1.5".to_string(),
+        ];
+        assert!(host_is_listed(&list, "LOCALHOST"));
+        assert!(host_is_listed(&list, "::1"));
+        assert!(host_is_listed(&list, "192.168.1.5"));
+        assert!(!host_is_listed(&list, "localhost.evil.example"));
+        assert!(!host_is_listed(&list, "127.0.0.1"));
+    }
+
+    #[test]
+    fn empty_private_host_allowlist_grants_nothing() {
+        let list: Vec<String> = Vec::new();
+        assert!(!host_is_listed(&list, "localhost"));
     }
 }

@@ -58,7 +58,11 @@ const PROTECTED_DIRS: &[&str] = &[
 /// Files only Rust may write. They decide what the app will execute or which
 /// credentials it holds, and the app data directory normally sits inside an
 /// authorized home root — so a renderer `fs_write_file` must not reach them.
-const RUST_OWNED_BASENAMES: &[&str] = &["lsp-allowed-servers.json", "secrets.json"];
+const RUST_OWNED_BASENAMES: &[&str] = &[
+    "lsp-allowed-servers.json",
+    "private-network-hosts.json",
+    "secrets.json",
+];
 
 /// Write-only deny prefixes (system locations). Read access is *not*
 /// universally blocked — reading `/etc/hosts` is fine; writing to it isn't.
@@ -346,6 +350,7 @@ mod tests {
         for p in [
             "/Users/dev/Library/Application Support/tarex/lsp-allowed-servers.json",
             "/home/dev/.local/share/tarex/lsp-allowed-servers.json",
+            "/home/dev/.local/share/tarex/private-network-hosts.json",
             "/home/dev/.local/share/tarex/secrets.json",
         ] {
             assert!(write(p).is_some(), "expected refusal for {p}");

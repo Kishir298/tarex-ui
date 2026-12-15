@@ -155,26 +155,21 @@ pushed branch rather than this macOS session.
   which can already drive the PTY. The path registry, session tokens and
   plan-mode gate are defense in depth, not a boundary against a hostile
   renderer.
-- **`ai_http_request` / `ai_http_stream` accept a renderer-supplied
-  `allow_private_network` flag** (`src-tauri/src/modules/net.rs:438` and
-  `net.rs:481`, defaulting to `false`). With it, loopback and RFC1918
-  targets are reachable through the Rust HTTP client — an SSRF-shaped
-  capability: the renderer decides the network destination, and the native
-  path guards (`ensure_authorized_path`) cover filesystem paths only, not
-  network addresses. `lm_ping` does not even take the flag: it hardcodes
-  the opt-in, calling `validate_url(&probe, true)` and
-  `classify_and_collect_safe_ips(&host, true)` (`net.rs:230`,
-  `net.rs:235`), so any renderer caller can point it at loopback/RFC1918
-  hosts. Cloud-metadata hosts and link-local addresses stay blocked
-  regardless (`IpKind::BlockedMetadata` is rejected even when
-  `allow_private` is set, `net.rs:182` and `net.rs:193`; metadata
-  hostnames are rejected in `validate_url`, `net.rs:165`), DNS-rebinding
-  pinning still applies, and every redirect hop is re-validated. The flag
-  exists so local model endpoints work. The decision for this phase is
-  **document-only — no behaviour change**: this is a desktop app, the
-  renderer is the trust boundary, and a compromised webview gains nothing
-  here that the PTY does not already give it, so this is accepted rather
-  than closed.
+- **Private-network access is user-confirmed (closed 2026-12-15).**
+  `ai_http_request`, `ai_http_stream` and `lm_ping` still accept private and
+  loopback destinations for local model servers, but the renderer's
+  `allow_private_network` flag is no longer sufficient on its own: when a
+  request resolves to a loopback or private address, Rust shows a native
+  confirmation dialog (`src-tauri/src/modules/net.rs`). The accepted host
+  is stored in a Rust-owned `private-network-hosts.json` allowlist (write-
+  protected in `fs::protect`) so the same host does not ask again. `lm_ping`
+  goes through the same gate instead of hardcoding the opt-in. A denied
+  prompt is recorded in the audit log as `net-private-host`. Cloud-metadata
+  hosts and link-local addresses stay blocked regardless
+  (`IpKind::BlockedMetadata`), DNS-rebinding pinning still applies, and
+  every redirect hop is re-validated and re-confirmed when it reaches a
+  new private host. The renderer can still trigger the dialog; it cannot
+  reach a new private destination without the user's answer.
 - **Plan mode blocks agent shell execution entirely.** `bash_run` and
   `bash_background` are refused at the native boundary while plan mode is on,
   because a shell can write files as easily as a write tool. Read-only

@@ -139,6 +139,26 @@ nothing in the repository published a Development Tarex build.
 | Git preferences | `gitPreferences.test.ts` 2 |
 | Development release planning | `scripts/dev-release.check.mjs` 5 |
 
+## Third pass: native boundaries and dry-run check (2026-12-15)
+
+- Remote Git approvals moved into Rust. `git_approval_grant` mints a
+  single-use token bound to one repository, one action (`fetch`, `pull`,
+  `push`) and a 60 second TTL. `git_fetch`, `git_pull_ff_only` and `git_push`
+  consume the token before running `git`; a missing, reused, expired or
+  mismatched token is refused and recorded in the audit log as `git-remote`
+  denied. Eight Rust tests cover the token rules. The renderer requests a
+  token right before each command (including the throttled background fetch)
+  and passes it to the command.
+- Private-network access became user-confirmed. When a request through
+  `ai_http_request`, `ai_http_stream` or `lm_ping` resolves to a loopback or
+  private address, Rust shows a native confirmation dialog and stores the
+  accepted host in a Rust-owned `private-network-hosts.json` allowlist
+  (write-protected in `fs::protect`). `lm_ping` uses the same gate instead of
+  hardcoding the opt-in. Two Rust tests cover the host-list matching.
+- `pnpm release:dev` was executed as a dry run with a probe asset: it printed
+  the plan (tag, prerelease, never latest, size, sha256) and created nothing.
+  With `--confirm` and no token it exited 1 before any network call.
+
 ## Outstanding limitations
 
 - The Rust change (`updater_supported`) is not compiled locally; CI is the
@@ -162,12 +182,19 @@ nothing in the repository published a Development Tarex build.
 - The Git opt-in screen, the approval dialog and the settings switches were not
   viewed in the running application. They are type-checked and their policy is
   unit-tested only.
-- The approval gate is in the renderer, which is the same trust boundary the
-  rest of the UI has. A compromised webview could call `git_push` directly; the
-  native command still checks the workspace registry, but it has no approval
-  state of its own. Moving the approval proof into Rust (a session token like
-  the agent shells use) is the next step for a hard boundary.
-- `scripts/dev-release.mjs` was tested against local pure functions, never
-  against the GitHub API: its network paths (release creation, asset upload)
-  were not executed.
+- The remote Git approval token is minted by the renderer through
+  `git_approval_grant`, so a compromised renderer could mint a token itself.
+  The token still makes the approval explicit, single-use, action- and
+  repository-bound, and audited at the native boundary; a hard boundary
+  against a hostile webview would need the confirmation itself in Rust.
+- `scripts/dev-release.mjs` was tested against local pure functions and a dry
+  run, never against the GitHub API: its network paths (release creation,
+  asset upload) were not executed.
 - No Development Tarex build was produced or published in this pass.
+- Rust was not compiled locally (cargo is blocked on this workstation); CI is
+  the verifier for the approval-token and private-host changes.
+- TOCTOU between path validation and use remains accepted: closing it needs a
+  descriptor-relative filesystem layer (`openat2`/handle-based checks), not a
+  point-in-time canonical check.
+- `frame-src` stays `http:`/`https:` because the preview address bar accepts
+  arbitrary user origins; the iframe sandbox is the containment.

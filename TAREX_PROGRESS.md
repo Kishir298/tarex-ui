@@ -409,6 +409,35 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
 - Full results are recorded in the audit report
 - Rust: not run (no `cargo` on this workstation); no Rust file changed
 
+## Phase 13 - Native approval boundaries and dry-run release check (2026-12-15)
+
+- [x] `src-tauri/src/modules/git/approval.rs` (new): single-use remote-action
+      tokens bound to one repository and one action, 60 s TTL, bounded map;
+      8 Rust tests
+- [x] `git_approval_grant` command; `git_fetch`, `git_pull_ff_only` and
+      `git_push` consume a token before running `git` and audit a refusal as
+      `git-remote` denied
+- [x] Frontend asks for a token right before each remote command, including
+      the throttled background fetch
+- [x] Private-network access is user-confirmed in a native dialog and stored
+      in a Rust-owned `private-network-hosts.json` allowlist (write-protected);
+      `lm_ping` uses the same gate; 2 Rust tests for host-list matching
+- [x] `pnpm release:dev` dry run verified with a probe asset; `--confirm`
+      without a token exits 1 before any network call
+- [x] Remote Git approval and private-network gate documented in
+      `TAREX_SECURITY_AUDIT.md`, `docs/architecture/security-model.md` and
+      `docs/audits/MILESTONE_2026-12-12.md`
+
+### Verification (2026-12-15, Windows 11)
+
+- `pnpm check-types`: pass
+- Focused tests: source-control + git preferences + security config 37/37;
+  `node --test scripts/dev-release.check.mjs` 5/5
+- `rustfmt --check` on all changed Rust files: pass
+- Rust compile/tests: not run locally (cargo blocked on this workstation);
+  CI is the verifier
+- GUI not viewed; a running build was not available
+
 ## Known issues / follow-ups
 
 - `pnpm audit --prod` is clean (`3b57d7f`). CI now fails on a high-severity

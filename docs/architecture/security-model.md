@@ -99,6 +99,13 @@ asset-protocol scope. `tauri.conf.json` therefore scopes `assetProtocol` to
 - **AI plan mode** is enforced at the native boundary by
   `src-tauri/src/modules/ai_session.rs`. Writes under plan mode require a
   session token minted by `ai_session_create`; user and editor writes do not.
+- **Remote Git actions need a native approval token.** `git_fetch`,
+  `git_pull_ff_only` and `git_push` consume a single-use token minted by
+  `git_approval_grant` and bound to one repository and one action (60 s TTL,
+  `src-tauri/src/modules/git/approval.rs`). The renderer shows a confirmation
+  dialog first; a direct IPC call without a fresh token is refused and audited
+  as `git-remote` denied. Git integration and background fetch are opt-in
+  preferences, both off by default.
 - **Secrets** are allowlisted by service and account in
   `src-tauri/src/modules/secrets.rs`.
 - **Legacy import** strips command-bearing settings into a Rust-owned
@@ -126,24 +133,16 @@ Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalRespons
 
 Local LLM endpoints are reachable only when the caller passes
 `allow_private_network` (`ai_http_request` / `ai_http_stream`, defaulted to
-`false` at `net.rs:440` and `net.rs:484`), which the frontend sets for the
-agent's local proxy (`src/modules/ai/lib/agent.ts:31`). Cloud metadata hosts
-and link-local addresses stay blocked regardless of that flag, and every
-redirect hop is re-validated against the same scheme, userinfo and metadata
-rules as the original URL.
-
-**Residual risk (accepted, document-only — no behaviour change this
-phase).** `allow_private_network` is renderer-supplied, so a hostile renderer
-can direct the Rust HTTP client at loopback/RFC1918 destinations —
-SSRF-shaped access that the filesystem path guards
-(`ensure_authorized_path`) do not cover, because they authorize paths, not
-network destinations. `lm_ping` is worse in form: it hardcodes the opt-in
-(`net.rs:230` and `net.rs:235` pass `true` unconditionally), so every caller
-of that command reaches private hosts. This is accepted rather than closed
-because Tarex is a desktop app and the renderer is the trust boundary — a
-compromised webview already has the PTY. Link-local and cloud-metadata
-addresses remain blocked even with the flag on (`IpKind::BlockedMetadata`,
-`net.rs:182`/`net.rs:193`).
+`false`), which the frontend sets for the agent's local proxy
+(`src/modules/ai/lib/agent.ts:31`). That flag is not enough on its own: when
+a request resolves to a loopback or private address, Rust asks the user in a
+native confirmation dialog the first time that host is used and remembers the
+answer in a Rust-owned `private-network-hosts.json` allowlist (write-protected
+in `fs::protect`). `lm_ping` goes through the same confirmation gate; it does
+not hardcode the opt-in. A denied answer is recorded in the audit log as
+`net-private-host`. Cloud metadata hosts and link-local addresses stay blocked
+regardless of that flag, and every redirect hop is re-validated against the
+same scheme, userinfo and metadata rules as the original URL.
 
 ## Secret storage
 

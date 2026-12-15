@@ -391,19 +391,24 @@ export const native = {
       message,
       workspace: currentWorkspaceEnv(),
     }),
-  gitFetch: (repoRoot: string) =>
+  gitApprovalGrant: (repoRoot: string, action: "fetch" | "pull" | "push") =>
+    invoke<string>("git_approval_grant", { repoRoot, action }),
+  gitFetch: (repoRoot: string, approval: string) =>
     invoke<void>("git_fetch", {
       repoRoot,
+      approval,
       workspace: currentWorkspaceEnv(),
     }),
-  gitPullFfOnly: (repoRoot: string) =>
+  gitPullFfOnly: (repoRoot: string, approval: string) =>
     invoke<void>("git_pull_ff_only", {
       repoRoot,
+      approval,
       workspace: currentWorkspaceEnv(),
     }),
-  gitPush: (repoRoot: string) =>
+  gitPush: (repoRoot: string, approval: string) =>
     invoke<GitPushResult>("git_push", {
       repoRoot,
+      approval,
       workspace: currentWorkspaceEnv(),
     }),
   gitLog: (repoRoot: string, options?: { limit?: number; beforeSha?: string }) =>

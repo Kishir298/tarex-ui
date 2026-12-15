@@ -413,7 +413,11 @@ export function useSourceControl(
 
         if (shouldAutoFetch) {
           try {
-            await native.gitFetch(repo.repoRoot);
+            const approval = await native.gitApprovalGrant(
+              repo.repoRoot,
+              "fetch",
+            );
+            await native.gitFetch(repo.repoRoot, approval);
             touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
             nextRemoteError = null;
             if (!isCurrentRequest()) return;
@@ -525,14 +529,30 @@ export function useSourceControl(
 
       try {
         if (action === "fetch") {
-          await native.gitFetch(repo.repoRoot);
+          const approval = await native.gitApprovalGrant(
+            repo.repoRoot,
+            "fetch",
+          );
+          await native.gitFetch(repo.repoRoot, approval);
           touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
         } else if (action === "pull") {
-          await native.gitFetch(repo.repoRoot);
+          const fetchApproval = await native.gitApprovalGrant(
+            repo.repoRoot,
+            "fetch",
+          );
+          await native.gitFetch(repo.repoRoot, fetchApproval);
           touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
-          await native.gitPullFfOnly(repo.repoRoot);
+          const pullApproval = await native.gitApprovalGrant(
+            repo.repoRoot,
+            "pull",
+          );
+          await native.gitPullFfOnly(repo.repoRoot, pullApproval);
         } else {
-          await native.gitPush(repo.repoRoot);
+          const approval = await native.gitApprovalGrant(
+            repo.repoRoot,
+            "push",
+          );
+          await native.gitPush(repo.repoRoot, approval);
         }
         if (isCurrentContext()) {
           setState((current) => ({ ...current, lastRemoteError: null }));

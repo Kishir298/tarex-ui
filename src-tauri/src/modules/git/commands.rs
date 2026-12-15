@@ -1,5 +1,7 @@
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 
+use crate::modules::audit;
+use crate::modules::git::approval::GitApprovalState;
 use crate::modules::git::operations;
 use crate::modules::git::types::{
     DiscardEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult, GitDiffContentResult,
@@ -154,12 +156,45 @@ pub async fn git_commit(
     .await
 }
 
+/// Mint a single-use approval token for one remote action on one repository.
+/// The renderer asks the user first; the action commands below refuse to run
+/// without the token this returns.
+#[tauri::command]
+pub fn git_approval_grant(
+    repo_root: String,
+    action: String,
+    state: State<'_, GitApprovalState>,
+) -> Result<String, String> {
+    state.grant(&repo_root, &action)
+}
+
+/// Consume the approval token before a remote action runs. A missing, reused,
+/// expired or mismatched token is refused and recorded in the audit log.
+fn require_approval(
+    state: &GitApprovalState,
+    token: &str,
+    repo_root: &str,
+    action: &str,
+) -> Result<(), String> {
+    state.consume(token, repo_root, action).map_err(|error| {
+        audit::record(
+            "git-remote",
+            "denied",
+            &format!("action={action} repoRoot={repo_root} error={error}"),
+        );
+        error
+    })
+}
+
 #[tauri::command]
 pub async fn git_fetch(
     repo_root: String,
+    approval: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
+    state: State<'_, GitApprovalState>,
 ) -> Result<(), String> {
+    require_approval(state.inner(), &approval, &repo_root, "fetch")?;
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
         operations::fetch(r, &repo_root, &workspace).map_err(Into::into)
@@ -170,9 +205,12 @@ pub async fn git_fetch(
 #[tauri::command]
 pub async fn git_pull_ff_only(
     repo_root: String,
+    approval: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
+    state: State<'_, GitApprovalState>,
 ) -> Result<(), String> {
+    require_approval(state.inner(), &approval, &repo_root, "pull")?;
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
         operations::pull_ff_only(r, &repo_root, &workspace).map_err(Into::into)
@@ -183,9 +221,12 @@ pub async fn git_pull_ff_only(
 #[tauri::command]
 pub async fn git_push(
     repo_root: String,
+    approval: String,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
+    state: State<'_, GitApprovalState>,
 ) -> Result<GitPushResult, String> {
+    require_approval(state.inner(), &approval, &repo_root, "push")?;
     let workspace = WorkspaceEnv::from_option(workspace);
     blocking(app, move |r| {
         operations::push(r, &repo_root, &workspace).map_err(Into::into)

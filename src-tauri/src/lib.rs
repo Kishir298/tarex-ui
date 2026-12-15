@@ -356,6 +356,7 @@ pub fn run() {
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
         .manage(modules::ai_session::AiSessionState::default())
+        .manage(modules::git::approval::GitApprovalState::default())
         .manage(fs::grep::ContentSearchState::default())
         .manage({
             let registry = workspace::WorkspaceRegistry::default();
@@ -449,6 +450,7 @@ pub fn run() {
             git::commands::git_unstage,
             git::commands::git_discard,
             git::commands::git_commit,
+            git::commands::git_approval_grant,
             git::commands::git_fetch,
             git::commands::git_pull_ff_only,
             git::commands::git_push,

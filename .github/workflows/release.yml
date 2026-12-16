@@ -27,7 +27,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check-types
       - run: pnpm exec vitest run --maxWorkers=4
-      - run: node --test scripts/release.check.mjs
+      - run: node --test scripts/release.check.mjs scripts/sign-windows.check.mjs
 
   build:
     name: Build ${{ matrix.name }}

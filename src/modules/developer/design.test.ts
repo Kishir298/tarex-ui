@@ -5,6 +5,7 @@ import {
   createHistory,
   defaultDesign,
   designToHtml,
+  isHtmlPath,
   parseDesign,
   redoHistory,
   undoHistory,
@@ -49,6 +50,13 @@ describe("developer design model", () => {
     });
     expect(parsed?.elements).toHaveLength(1);
     expect(parsed?.elements[0].label).toBe("Hi");
+  });
+
+  it("detects HTML file paths for preview", () => {
+    expect(isHtmlPath("C:/codespace/index.html")).toBe(true);
+    expect(isHtmlPath("C:/codespace/page.HTM")).toBe(true);
+    expect(isHtmlPath("C:/codespace/app.tsx")).toBe(false);
+    expect(isHtmlPath(null)).toBe(false);
   });
 
   it("escapes labels in preview HTML", () => {

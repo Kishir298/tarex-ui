@@ -10,6 +10,7 @@ import {
   type DesignHistory,
   defaultDesign,
   designToHtml,
+  isHtmlPath,
   parseDesign,
   redoHistory,
   undoHistory,
@@ -137,6 +138,7 @@ export function DeveloperWorkbench() {
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [designLoaded, setDesignLoaded] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"design" | "html">("design");
 
   const [filePath, setFilePath] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState("");
@@ -261,6 +263,7 @@ export function DeveloperWorkbench() {
       setFilePath(path);
       setFileContent(result.content ?? "");
       setFileDirty(false);
+      setPreviewMode(isHtmlPath(path) ? "html" : "design");
       setError(null);
     } catch (cause) {
       setError(String(cause));
@@ -422,6 +425,8 @@ export function DeveloperWorkbench() {
   const undo = useCallback(() => setHistory((current) => undoHistory(current)), []);
   const redo = useCallback(() => setHistory((current) => redoHistory(current)), []);
   const previewHtml = useMemo(() => designToHtml(design), [design]);
+  const canPreviewHtml = isHtmlPath(filePath);
+  const showingHtmlPreview = previewMode === "html" && canPreviewHtml;
 
   return (
     <div className="flex h-screen min-h-0 flex-col bg-background text-foreground">
@@ -509,7 +514,7 @@ export function DeveloperWorkbench() {
             </section>
 
             <section className="flex min-h-[260px] flex-col rounded-lg border border-border/60 bg-card/30 p-3">
-              <div className="mb-2 flex items-center gap-2">
+              <div className="mb-2 flex flex-wrap items-center gap-2">
                 <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                   Preview
                 </div>
@@ -519,13 +524,36 @@ export function DeveloperWorkbench() {
                 <Button size="sm" variant="secondary" disabled={history.future.length === 0} onClick={redo}>
                   Redo
                 </Button>
+                {canPreviewHtml ? (
+                  <div className="ml-auto flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant={showingHtmlPreview ? "secondary" : "default"}
+                      onClick={() => setPreviewMode("design")}
+                    >
+                      Design
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={showingHtmlPreview ? "default" : "secondary"}
+                      onClick={() => setPreviewMode("html")}
+                    >
+                      HTML file
+                    </Button>
+                  </div>
+                ) : null}
               </div>
               <iframe
-                title="Development preview"
+                title={showingHtmlPreview ? "HTML file preview" : "Development preview"}
                 sandbox=""
-                srcDoc={previewHtml}
+                srcDoc={showingHtmlPreview ? fileContent : previewHtml}
                 className="min-h-[220px] w-full flex-1 rounded border border-border/60 bg-white"
               />
+              {showingHtmlPreview ? (
+                <div className="mt-1 text-[10px] text-muted-foreground">
+                  Previewing {filePath?.split(/[\\/]/).slice(-1)[0]}. Scripts are disabled in the preview.
+                </div>
+              ) : null}
             </section>
 
             <section className="flex min-h-[280px] flex-col rounded-lg border border-border/60 bg-card/30 p-3">

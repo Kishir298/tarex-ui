@@ -204,6 +204,12 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/** True for files the Developer window can preview in the sandboxed iframe. */
+export function isHtmlPath(path: string | null): boolean {
+  if (!path) return false;
+  return /\.html?$/i.test(path);
+}
+
 /** Renders the design as standalone HTML for the preview iframe. */
 export function designToHtml(doc: DesignDocument): string {
   const parts = doc.elements.map((el) => {

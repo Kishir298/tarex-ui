@@ -95,9 +95,9 @@ describe("Tauri capabilities", () => {
     }
   });
 
-  it("keeps the main capability on the two app windows", () => {
+  it("keeps the main capability on the app windows and the developer window", () => {
     const main = capabilities.find((c) => c.identifier === "default");
     expect(main).toBeDefined();
-    expect(main?.windows).toEqual(["main", "settings"]);
+    expect(main?.windows).toEqual(["main", "settings", "dev-codespace"]);
   });
 });

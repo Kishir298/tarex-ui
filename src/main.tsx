@@ -26,9 +26,17 @@ await invoke("pty_close_all").catch(() => {});
 // Seed before first paint so default tab mounts at target cwd (no flicker).
 await initLaunchDir();
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <App />,
-);
+const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
+const devMode = new URLSearchParams(window.location.search).get("dev") === "1";
+if (devMode) {
+  // Lazy so the Developer workbench never reaches the stable eager bundle.
+  const { DeveloperWorkbench } = await import(
+    "./modules/developer/DeveloperWorkbench"
+  );
+  root.render(<DeveloperWorkbench />);
+} else {
+  root.render(<App />);
+}
 
 // Window starts hidden (per tauri.conf.json) so users never see a transparent
 // shadow-only frame before React paints. Use setTimeout — rAF is throttled

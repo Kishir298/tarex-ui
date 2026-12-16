@@ -348,6 +348,7 @@ pub fn run() {
         .manage(modules::terminal_clipboard::TerminalClipboardState::default())
         .manage(modules::process_control::ProcessControlState::default())
         .manage(modules::dev_workspace::DevWorkspaceState::default())
+        .manage(modules::dev_codespace::DevCodespaceState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
         .manage(shell::ShellState::default())
@@ -377,6 +378,15 @@ pub fn run() {
             modules::dev_workspace::dev_workspace_build,
             modules::dev_workspace::dev_workspace_launch,
             modules::dev_workspace::dev_workspace_reset,
+            modules::dev_codespace::dev_codespace_start,
+            modules::dev_codespace::dev_codespace_status,
+            modules::dev_codespace::dev_codespace_open_window,
+            modules::dev_codespace::dev_codespace_close,
+            modules::dev_codespace::dev_codespace_deploy,
+            modules::dev_codespace::dev_codespace_notify_change,
+            modules::github::github_repo_info,
+            modules::github::github_list_releases,
+            modules::github::github_submit_pr,
             modules::terminal_clipboard::terminal_clipboard_read,
             modules::shared_storage::shared_storage_paths,
             modules::shared_storage::imported_commands_read,

@@ -378,6 +378,16 @@ export default function App() {
 
   useWindowTitle(activeTab, explorerRoot);
 
+  const openDeveloperEnvironment = useCallback(async () => {
+    const source = explorerRoot ?? null;
+    try {
+      await invoke("dev_codespace_start", { source });
+      await invoke("dev_codespace_open_window");
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }, [explorerRoot]);
+
   useEffect(() => {
     setActiveSearchAddon(
       activeLeafId !== null
@@ -1502,6 +1512,7 @@ export default function App() {
                 onActivateAgent={onActivateAgent}
                 onActivateLocalAgent={onActivateLocalAgent}
                 onOpenSettings={() => void openSettingsWindow()}
+                onOpenDeveloper={() => void openDeveloperEnvironment()}
                 spaceSwitcher={spaceSwitcher}
                 searchTarget={searchTarget}
                 searchRef={searchInlineRef}

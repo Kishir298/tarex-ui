@@ -53,6 +53,7 @@ type Props = {
   onActivateAgent: (tabId: number, leafId: number) => void;
   onActivateLocalAgent: () => void;
   onOpenSettings: () => void;
+  onOpenDeveloper: () => void;
   spaceSwitcher: ReactNode;
   searchTarget: SearchTarget;
   searchRef: RefObject<SearchInlineHandle | null>;
@@ -83,6 +84,7 @@ export function Header({
   onActivateAgent,
   onActivateLocalAgent,
   onOpenSettings,
+  onOpenDeveloper,
   spaceSwitcher,
   searchTarget,
   searchRef,
@@ -101,6 +103,18 @@ export function Header({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const developerButton = (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="h-7 shrink-0 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+      onClick={onOpenDeveloper}
+      title="Open the Tarex developer environment"
+    >
+      Developer
+    </Button>
+  );
 
   const settingsButton = (
     <Button
@@ -202,11 +216,17 @@ export function Header({
             onActivate={onActivateAgent}
             onActivateLocal={onActivateLocalAgent}
           />
+          {developerButton}
           {settingsButton}
         </>
       )}
 
-      {!IS_MAC && settingsButton}
+      {!IS_MAC && (
+        <>
+          {developerButton}
+          {settingsButton}
+        </>
+      )}
 
     </div>
   );

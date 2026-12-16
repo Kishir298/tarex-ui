@@ -21,6 +21,7 @@ import { AgentsSection } from "./sections/AgentsSection";
 import { DevelopmentSection } from "./sections/DevelopmentSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
+import { GitHubSection } from "./sections/GitHubSection";
 import { ModelsSection } from "./sections/ModelsSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { ThemesSection } from "./sections/ThemesSection";
@@ -69,6 +70,12 @@ const TABS: {
     component: DevelopmentSection,
   },
   {
+    id: "github",
+    label: "GitHub",
+    icon: SourceCodeIcon,
+    component: GitHubSection,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -84,6 +91,7 @@ const VALID_TABS: SettingsTab[] = [
   "models",
   "agents",
   "development",
+  "github",
   "about",
 ];
 

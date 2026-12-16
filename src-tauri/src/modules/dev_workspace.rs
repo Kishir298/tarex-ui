@@ -58,12 +58,16 @@ struct SavedWorkspace {
     source: String,
 }
 
-fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn dev_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let data = crate::modules::shared_storage::data_dir(app)?;
     Ok(data.join(ROOT_DIR))
 }
 
-fn canonical_source(source: &str) -> Result<PathBuf, String> {
+fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    dev_root(app)
+}
+
+pub(crate) fn canonical_source(source: &str) -> Result<PathBuf, String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err("a source repository path is required".into());
@@ -166,6 +170,11 @@ fn load_source(root: &Path) -> Option<PathBuf> {
     let saved: SavedWorkspace = serde_json::from_slice(&contents).ok()?;
     let path = PathBuf::from(saved.source);
     path.is_dir().then_some(path)
+}
+
+/// Source repository saved by Settings > Development, if any.
+pub(crate) fn saved_source(app: &tauri::AppHandle) -> Option<PathBuf> {
+    dev_root(app).ok().and_then(|root| load_source(&root))
 }
 
 fn pnpm_program() -> &'static str {

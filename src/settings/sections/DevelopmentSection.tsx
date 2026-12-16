@@ -87,6 +87,19 @@ export function DevelopmentSection() {
       toast.success("Development build started. The log below updates live."),
     );
 
+  const openDeveloper = useCallback(async () => {
+    setBusy(true);
+    try {
+      await invoke("dev_codespace_start", { source: source.trim() || null });
+      await invoke("dev_codespace_open_window");
+      toast.success("Opened the Tarex-UI (Developer) window");
+    } catch (cause) {
+      toast.error(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [source]);
+
   const launch = useCallback(async () => {
     try {
       const artifact = await invoke<string>("dev_workspace_launch");
@@ -169,6 +182,20 @@ export function DevelopmentSection() {
             Launch development
           </Button>
         </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Developer environment"
+        description="Copies the Tarex source tree into a temporary codespace and opens the graphical Developer window. Closing that window deletes the codespace."
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy || building}
+          onClick={() => void openDeveloper()}
+        >
+          Open Developer environment
+        </Button>
       </SettingRow>
 
       <SettingRow

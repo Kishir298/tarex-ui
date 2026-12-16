@@ -57,6 +57,8 @@ const KEYRING_ACCOUNTS: &[&str] = &[
     "mistral-api-key",
     "openrouter-api-key",
     "openai-compatible-api-key",
+    // GitHub integration: pull request creation and release listing.
+    "github-token",
 ];
 
 /// Rejects renderer-supplied credential addresses before they reach the

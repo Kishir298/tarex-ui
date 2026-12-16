@@ -179,6 +179,25 @@ repository. The native app identifier is `io.github.kishir298.tarex-ui`.
 Compatibility identifiers, including the `TAREX.md` project-memory filename,
 remain supported so existing profiles and integrations continue to work.
 
+## Developer environment and GitHub
+
+The **Developer** button in the top bar copies the Tarex source tree into a
+temporary codespace folder and opens a separate window titled
+`Tarex-UI (Developer)`. That window contains a drag-and-drop graphical editor
+with undo/redo, an HTML preview with undo/redo, a codespace file tree, and a
+code editor with undo/redo and Ctrl+S save. Changes from other windows update
+live through the filesystem watcher. Closing the window deletes the codespace.
+
+**Deploy to app** copies the codespace changes back onto the source checkout
+after a native confirmation. **Submit pull request** asks for a title and
+description and opens a pull request against `Kishir298/Tarex-Ui` after a
+native confirmation. The GitHub token is stored in the OS keychain through
+**Settings > GitHub**, which also lists recent releases.
+
+Development builds and development releases remain separate from stable
+Tarex. `pnpm release:dev` still publishes a `dev-*` prerelease from the
+command line.
+
 ## Development
 
 Install Node.js 24+, pnpm, stable Rust, and the

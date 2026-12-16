@@ -147,14 +147,115 @@ reproduce in three consecutive full runs; it matches the pre-existing flaky
 Cross-platform proof (Linux/Windows compile and test) comes from CI on the
 pushed branch rather than this macOS session.
 
+## 2026-12-16 hardening pass
+
+### Findings and fixes
+
+15. **Renderer could mint its own Git approval token.** `git_approval_grant`
+    accepted `repoRoot` and `action` from the renderer and returned a token
+    without any user interaction. A compromised webview could call it and then
+    run `git_fetch`, `git_pull_ff_only` or `git_push`, bypassing the intended
+    human-approval boundary.
+    - Fix: `git_approval_grant` is now async and shows a native confirmation
+      dialog owned by Rust before minting any token. The in-app remote dialog
+      was removed so the native prompt is the single approval step. A declined
+      prompt is audited as `git-remote` denied. Only the read-only `fetch` is
+      remembered per repository for the process lifetime; push and pull always
+      ask again.
+    - Status: **fixed** (`src-tauri/src/modules/git/commands.rs`,
+      `src-tauri/src/modules/git/approval.rs`,
+      `src/modules/source-control/useSourceControlPanel.ts`,
+      `src/modules/source-control/SourceControlPanel.tsx`).
+
+16. **Filesystem TOCTOU window between validation and use.** The workspace
+    check canonicalized a path and returned it, then commands reopened the path
+    or wrote to it later. A local writer could swap a component to a symlink in
+    between.
+    - Fix: `fs_read_file` opens the file first, re-canonicalizes the path,
+      re-authorizes the resolved path, and compares the open handle identity
+      with the path (device/inode on Unix; creation time, write time and size on
+      Windows). `fs_write_file` writes a new O_EXCL temp file in the target
+      parent and re-checks the parent canonical path and authorization
+      immediately before the atomic rename; a symlink at the target name is
+      replaced, never written through.
+    - Also fixed: `fs_read_file` used the write-tier guard, which blocked reads
+      of system directories that the read tier allows. It now uses
+      `ensure_authorized_path`.
+    - Status: **fixed** for file reads and writes; directory rename/move/delete
+      still authorize by canonical parent and remain point-in-time. See
+      Residual risks (`src-tauri/src/modules/fs/file.rs`).
+
+17. **No end-to-end IPC security tests.** The Rust unit tests covered command
+    bodies, but no integration test pinned the boundary guards together.
+    - Fix: added `src-tauri/tests/ipc_security.rs`, covering workspace escapes,
+      sensitive names inside an authorized workspace, symlink escapes, Rust-owned
+      files, single-use repo/action-bound Git tokens and fetch-only session
+      memory.
+    - Status: **partially fixed**. These are native-boundary integration tests,
+      not a real webview-to-IPC test with a hostile renderer. See Residual risks.
+
+18. **Smart App Control blocked the installed Windows app (publisher
+    confusion).** Only the NSIS/MSI installers were Authenticode-signed by the
+    release workflow; the `tarex-ui.exe` app binary and the `tarex-cli.exe`
+    sidecar inside them stayed unsigned. Windows Smart App Control blocks an
+    unsigned app executable even when the installer is signed.
+    - Fix: the release workflow now sets Tauri `bundle.windows.signCommand`
+      when SignPath is configured. `scripts/sign-windows.mjs` submits each PE
+      file to SignPath (`SubmitWithArtifact`), waits for completion and writes
+      the signed bytes back before packaging. A new single-PE artifact
+      configuration lives at
+      `.github/signpath/windows-single-pe-artifact-configuration.xml` and is
+      selected by the new
+      `SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG` repository variable.
+    - Status: **fixed in the release pipeline**. Local unsigned builds are still
+      blocked by Smart App Control by design; the variable and SignPath project
+      configuration must be set by the maintainer.
+
+### New concerns noted during this pass
+
+- The Developer window (`dev-codespace`) uses the default capability set,
+  including updater, process restart, store and notification permissions. It is
+  a developer tool opened by the user, not a sandbox against a hostile webview.
+- The GitHub token is stored in the OS keychain as `github-token` and read by
+  the renderer for the pull request form. Like provider API keys, a compromised
+  renderer can read it through `secrets_get`.
+- `github_submit_pr` takes the token as an IPC argument and injects it into Git
+  through process environment variables (not command-line arguments), so it is
+  not visible in the process table or the audit log.
+- Pull request submission refuses a dirty source checkout and requires the
+  authorized Tarex source checkout, a non-empty title and description, and a
+  native confirmation before committing or pushing.
+- Development codespace copies skip `.git`, `node_modules`, build output,
+  `.secrets`, generated release folders and symlinks in both directions.
+
 ## Residual risks
 
 - **The renderer is still a trusted UI surface.** These changes stop a
   prompt-injected model tool or remote content from bypassing native
   constraints; they do not (and cannot) stop a fully compromised webview,
-  which can already drive the PTY. The path registry, session tokens and
-  plan-mode gate are defense in depth, not a boundary against a hostile
-  renderer.
+  which can already drive the PTY. The path registry, session tokens,
+  native confirmation dialogs and plan-mode gate are defense in depth, not a
+  boundary against a hostile renderer.
+- **Directory mutations still have a point-in-time TOCTOU window.** File reads
+  verify the open handle after opening and file writes re-check the parent
+  before the atomic rename, but create, rename, move and delete still authorize
+  by the canonical parent once and then act. Closing that fully needs
+  handle-relative (`openat`-style) operations.
+- **Windows handle identity is weaker than Unix.** Unix compares device and
+  inode; Windows compares creation time, last write time and size because the
+  standard library does not expose the file index on every supported toolchain.
+- **No real webview end-to-end IPC security test.** `ipc_security.rs` calls the
+  native guards directly; it does not drive a hostile webview through Tauri IPC.
+  That needs a dedicated test harness and real platform webviews.
+- **Developer window capability scope.** The `dev-codespace` window shares the
+  default capability allowlist in
+  `src-tauri/capabilities/default.json`. A narrower capability file for that
+  window would reduce plugin access if the codespace view is ever treated as
+  less trusted than the main window.
+- **macOS CI cancellation on run 28 was external.** Both `macos-latest` jobs
+  were marked cancelled after 15 minutes with no steps started and no logs
+  (`BlobNotFound`); the push run was retried by later commits and a fresh run
+  is used for verification.
 - **Private-network access is user-confirmed (closed 2026-12-15).**
   `ai_http_request`, `ai_http_stream` and `lm_ping` still accept private and
   loopback destinations for local model servers, but the renderer's

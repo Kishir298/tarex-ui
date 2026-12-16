@@ -60,3 +60,6 @@ scripts/dev-release-out/
 *.gh-token
 .tarex-dev-token
 
+# Temporary files from scripts/sign-windows.mjs
+*.signpath-tmp
+

@@ -15,19 +15,27 @@ and are timestamped.
 
 ## Ordering in the build
 
-Windows Authenticode signing happens **after** Tauri builds the installers and
-**before** `scripts/release.mjs collect` runs:
+Smart App Control blocks the installed app executable when it is unsigned,
+even if the installer itself is signed. Tauri's `bundle.windows.signCommand`
+signs the app binary, sidecars, NSIS installer and uninstaller during the
+build, before they are packaged. The separate installer request below still
+signs the MSI (and re-signs the NSIS installer) as one archive.
 
-1. `pnpm tauri build` produces `Tarex UI_<version>_x64-setup.exe` and
+1. When the signing variables are present, the workflow builds with
+   `signCommand` set to `node ../scripts/sign-windows.mjs %1`. The script
+   uploads each PE file to SignPath using
+   `.github/signpath/windows-single-pe-artifact-configuration.xml`, waits for
+   completion and writes the signed bytes back. MSI files are skipped here.
+2. `pnpm tauri build` produces `Tarex UI_<version>_x64-setup.exe` and
    `Tarex UI_<version>_x64_en-US.msi`.
-2. The workflow copies them to stable names (`tarex-setup.exe`, `tarex.msi`),
+3. The workflow copies them to stable names (`tarex-setup.exe`, `tarex.msi`),
    uploads them as one workflow artifact, and submits it to SignPath.
-3. SignPath returns signed copies; the workflow overwrites the bundle files and
+4. SignPath returns signed copies; the workflow overwrites the bundle files and
    verifies each with `Get-AuthenticodeSignature` (`Status` must be `Valid`).
-4. `collect` copies the signed bytes into `release-assets` and computes the Tauri
+5. `collect` copies the signed bytes into `release-assets` and computes the Tauri
    updater signature over the final bytes.
 
-Step 4 must stay last: any Authenticode signing after the Tauri updater signature
+Step 5 must stay last: any Authenticode signing after the Tauri updater signature
 would invalidate it. Tauri's signing step overwrites the `.sig` produced during
 bundling, so the stale signature from step 1 is never published.
 
@@ -40,7 +48,8 @@ Add these repository variables (`Settings → Secrets and variables → Actions 
 | `SIGNPATH_ORGANIZATION_ID` | SignPath organization UUID |
 | `SIGNPATH_PROJECT_SLUG` | Project slug created for Tarex UI |
 | `SIGNPATH_SIGNING_POLICY_SLUG` | Signing policy slug, e.g. `release-signing` |
-| `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` | Artifact configuration slug |
+| `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` | Artifact configuration slug for the installer ZIP |
+| `SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG` | Artifact configuration slug for single PE files signed by `signCommand` (create it from `.github/signpath/windows-single-pe-artifact-configuration.xml`) |
 
 And this repository secret:
 
@@ -64,7 +73,9 @@ installers are signed.
    [`.github/signpath/windows-artifact-configuration.xml`](../.github/signpath/windows-artifact-configuration.xml).
    Its root is a `<zip-file>` because `actions/upload-artifact` stores the
    installers as a ZIP; the leaf paths must stay `tarex-setup.exe` and
-   `tarex.msi`.
+   `tarex.msi`. Create a second configuration from
+   [`.github/signpath/windows-single-pe-artifact-configuration.xml`](../.github/signpath/windows-single-pe-artifact-configuration.xml)
+   for the single-file `signCommand` uploads.
 5. Use a signing policy that requires manual approval for releases if desired;
    the workflow waits up to 3600 seconds for a signing request to complete.
 

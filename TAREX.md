@@ -80,6 +80,22 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
   - `modules/dev_workspace.rs` isolated development instance: own identifier,
     data root, keychain service and build target; build/launch/reset only, no
     publish.
+  - `modules/dev_codespace.rs` Developer menu codespace: copies the source tree
+    into `development/codespace` (skipping `.git`, dependencies, build output,
+    `.secrets`, generated release folders and symlinks), opens the
+    `dev-codespace` window titled `Tarex-UI (Developer)`, deletes the copy on
+    window close, and deploys back to the source checkout only after a native
+    confirmation. Closing the window auto-deletes the environment.
+  - `modules/github.rs` in-app GitHub integration: resolves `origin` to
+    `owner/name`, lists releases, and submits a pull request from the codespace
+    (dirty-check, branch creation, commit, token push through environment
+    config, GitHub API PR creation) after a native confirmation. The GitHub
+    token uses the `github-token` keychain account.
+  - Frontend `src/modules/developer/` renders the Developer window when the URL
+    has `?dev=1`: drag-and-drop graphical editor with undo/redo, HTML preview
+    with undo/redo, codespace file tree, CodeMirror editor with undo/redo and
+    save, live filesystem-watcher refresh, Deploy and pull request form. The
+    module is lazy-loaded so the eager bundle budget stays green.
   - `modules/lsp/` language-server sessions.
   - `modules/control.rs` CLI control server.
   - `modules/agent.rs` agent notification hooks.
@@ -153,6 +169,11 @@ VPN functionality is deferred. Tarex does not provide VPN controls or fake statu
 
 ## Release
 
+- Windows app binaries and sidecars are signed during the build through Tauri
+  `bundle.windows.signCommand` (`.github/workflows/release.yml`, gated on
+  `SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG`) so Smart App Control sees a
+  signed `tarex-ui.exe`, not only a signed installer. See
+  `docs/architecture/windows-code-signing.md`.
 - Updater endpoint: `https://github.com/Kishir298/tarex-ui/releases/latest/download/latest.json`.
 - Update notifications: a check only reports availability. The popup shows the
   version and release notes; closing it postpones 24 hours and "Skip this
@@ -329,7 +350,7 @@ establish production readiness, platform parity, or multi-day resource stability
 - `fs::tree::*` (`fs_read_dir`, `list_subdirs`), `fs::file::*` (`fs_read_file`, `fs_write_file`, `fs_stat`, `fs_canonicalize`), `fs::mutate::*` (`fs_create_file`, `fs_create_dir`, `fs_rename`, `fs_move`, `fs_delete`, `fs_delete_batch`): file explorer + editor IO.
 - `fs::search::*` (`fs_search`, `fs_list_files`), `fs::grep::*` (`fs_grep`, `fs_glob`): fuzzy file finder + content search (powered by `ignore` + `grep-*` crates).
 - `git::commands::*`: full source-control surface (`git_status`, `git_diff`, `git_diff_content`, `git_stage`, `git_unstage`, `git_discard`, `git_commit`, `git_fetch`, `git_pull_ff_only`, `git_push`, `git_log`, `git_show_commit`, `git_commit_files`, `git_commit_file_diff`, `git_panel_snapshot`, `git_resolve_repo`, `git_remote_url`). All gated through the workspace authorization registry.
-- Git is opt-in: `gitIntegration` (default `false`) hides the Source Control panel and all decorations, and the hook never calls a `git_*` command while it is off. `git_fetch` / `git_pull_ff_only` / `git_push` also need a confirmed approval in the renderer on every call (`source-control/gitSafety.ts`); the background fetch runs only when `gitAutoFetch` is on, and it may only fetch. Approvals and refusals are written to the audit log as `git-remote`.
+- Git is opt-in: `gitIntegration` (default `false`) hides the Source Control panel and all decorations, and the hook never calls a `git_*` command while it is off. `git_fetch` / `git_pull_ff_only` / `git_push` need a single-use approval token from `git_approval_grant`, which shows a native Rust-owned confirmation dialog (the renderer cannot mint its own token). Only read-only fetch is remembered for the session after its first native confirmation; push and pull always ask. The background fetch runs only when `gitAutoFetch` is on, and it may only fetch. Approvals and refusals are written to the audit log as `git-remote`. Filesystem reads verify the opened handle against the re-canonicalized authorized path; writes use an O_EXCL temp file and re-check the parent before the atomic rename.
 - Development Tarex releases use `scripts/dev-release.mjs` (`pnpm release:dev`). It is a dry run unless `--confirm` is passed, it accepts only `dev-*` tags, it refuses to upload `latest.json`, and it verifies upload names and sizes. Stable installs never see these releases.
 - `shell::shell_run_command`: one-shot subshell exec used by AI tools. Distinct from PTY sessions; not the user's interactive terminal. On Windows via PowerShell (`-NoProfile -Command`), on Unix via `$SHELL -lc`. Shared helper `build_oneshot_command`.
 - `shell::shell_session_*`: persistent agent shell with state across calls. `shell::shell_bg_*` (`spawn`, `logs`, `kill`, `list`): long-running background processes (dev servers etc.) with bounded ring-buffer log capture.

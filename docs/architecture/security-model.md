@@ -102,10 +102,26 @@ asset-protocol scope. `tauri.conf.json` therefore scopes `assetProtocol` to
 - **Remote Git actions need a native approval token.** `git_fetch`,
   `git_pull_ff_only` and `git_push` consume a single-use token minted by
   `git_approval_grant` and bound to one repository and one action (60 s TTL,
-  `src-tauri/src/modules/git/approval.rs`). The renderer shows a confirmation
-  dialog first; a direct IPC call without a fresh token is refused and audited
-  as `git-remote` denied. Git integration and background fetch are opt-in
-  preferences, both off by default.
+  `src-tauri/src/modules/git/approval.rs`). `git_approval_grant` shows a native
+  confirmation dialog owned by Rust and only mints a token after the user
+  answers it; the renderer cannot mint its own token. A direct IPC call without
+  a fresh token is refused and audited as `git-remote` denied. Only the
+  read-only fetch is remembered for the session after its first confirmation.
+  Git integration and background fetch are opt-in preferences, both off by
+  default.
+- **Filesystem TOCTOU checks.** `fs_read_file` opens the file first, then
+  re-canonicalizes the path and compares the open handle identity with the path
+  (device/inode on Unix). `fs_write_file` writes a new temp file in the target
+  parent and re-checks the parent canonical path and authorization immediately
+  before the atomic rename. A symlink swap between the pre-check and use fails
+  the post-check instead of reaching the new target.
+- **Developer codespace.** The Developer menu copies the Tarex source tree into
+  an isolated codespace under the app data directory, skipping `.git`,
+  `node_modules`, build output, secrets and symlinks. Deploy back to the source
+  checkout and pull request submission both require a native confirmation
+  dialog. Closing the Developer window deletes the codespace. The codespace
+  window shares the main capability set and is a developer tool, not a
+  sandbox against a hostile webview.
 - **Secrets** are allowlisted by service and account in
   `src-tauri/src/modules/secrets.rs`.
 - **Legacy import** strips command-bearing settings into a Rust-owned

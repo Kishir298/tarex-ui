@@ -493,3 +493,53 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
   release.
 - No release was published for this milestone; publishing needs separate
   authorisation.
+
+## Phase 8 — Security hardening, Developer Tarex and GitHub integration (2026-12-16)
+
+- [x] Remote Git approval token now requires a native Rust-owned confirmation
+      dialog; renderer cannot mint tokens; fetch remembered per session.
+- [x] Filesystem TOCTOU hardening for reads (open handle identity check) and
+      writes (O_EXCL temp + parent re-check before rename); read guard fixed.
+- [x] Native IPC boundary integration tests (`src-tauri/tests/ipc_security.rs`).
+- [x] Smart App Control cause fixed in the release pipeline: app exe and
+      sidecars signed through Tauri `signCommand` (`scripts/sign-windows.mjs`).
+- [x] Developer menu and `Tarex-UI (Developer)` window: temporary codespace
+      copy, auto-delete on close, live filesystem updates, drag-and-drop
+      graphical editor, preview, code editor, undo/redo everywhere.
+- [x] Deploy to source checkout and pull request submission with native
+      confirmation, required title and description, token from OS keychain.
+- [x] Settings > GitHub section: token storage and release list.
+- [x] Documentation updated (README, TAREX.md, security audit, security model,
+      Windows code signing).
+- [x] Frontend verification (Windows): `pnpm check-types` pass; focused tests
+      pass; `pnpm build` pass; `pnpm size` pass (total client JS 1.55 MB under
+      1.56 MB budget).
+- [ ] Rust compile/tests run locally: blocked by Windows Application Control
+      (`os error 4551`) on this workstation; CI is the verifier.
+- [ ] Real GUI inspection of the Developer window, graphical editor, preview,
+      and Settings > GitHub was not performed in this session (no runnable
+      bundle).
+- [ ] macOS smoke testing, long-duration performance testing, update install
+      and rollback verification, and visual verification of Git decorations
+      remain unexecuted; they need per-platform hardware and a published
+      release.
+
+### Known limitations and follow-up audit list (2026-12-16)
+
+- [ ] Directory create/rename/move/delete still use point-in-time parent
+      authorization; convert to handle-relative operations.
+- [ ] `dev-codespace` window shares the default capability allowlist; add a
+      narrower capability file for it.
+- [ ] Add a real webview-to-IPC hostile-renderer test harness.
+- [ ] Verify the SignPath single-PE artifact configuration and
+      `SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG` variable in the release
+      workflow with a dry run; confirm the installed `tarex-ui.exe` signature
+      after installing on Windows with Smart App Control enabled.
+- [ ] Developer graphical editor state (`.tarex-design.json`) is saved in the
+      codespace; a preview of arbitrary HTML files is not implemented.
+- [ ] GitHub pull request flow does not auto-resume after a failed PR API call;
+      the branch stays pushed and the error shows the branch name.
+- [ ] Browser preview iframe has no interactive script execution (sandboxed
+      empty), by design.
+- [ ] CI macOS runner cancellation seen on run 28 needs a fresh green run to
+      confirm it was transient; current runs are the check.

@@ -75,6 +75,8 @@ sysinfo = "0.40"
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+# Mock runtime for the hostile-renderer IPC harness (tests/hostile_ipc.rs).
+tauri = { version = "2", features = ["test"] }
 wasmparser = { version = "=0.259.0", default-features = false, features = ["std", "validate", "features", "simd"] }
 
 [target.'cfg(unix)'.dependencies]

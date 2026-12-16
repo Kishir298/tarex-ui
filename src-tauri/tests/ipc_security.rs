@@ -139,7 +139,7 @@ fn unknown_remote_actions_are_refused_before_token_minting() {
 fn only_read_only_fetch_is_remembered_for_the_session() {
     let state = GitApprovalState::default();
     assert!(!state.session_fetch_allowed("C:/repo"));
-    state.remember_session_fetch("C:\\\\repo\\\\");
+    state.remember_session_fetch("C:\\repo\\");
     assert!(state.session_fetch_allowed("C:/repo"));
     assert!(!state.session_fetch_allowed("C:/other"));
 }

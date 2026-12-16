@@ -180,6 +180,7 @@ struct FileWrittenEvent {
 /// `verify` runs immediately before the rename so the caller can confirm the
 /// target and its parent are still the authorized path. A symlink at the
 /// target name is replaced, never written through.
+#[cfg(test)]
 fn write_atomic(target: &Path, content: &[u8]) -> Result<(), String> {
     write_atomic_verified(target, content, || Ok(()))
 }

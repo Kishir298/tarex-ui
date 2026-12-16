@@ -494,7 +494,7 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
 - No release was published for this milestone; publishing needs separate
   authorisation.
 
-## Phase 8 — Security hardening, Developer Tarex and GitHub integration (2026-12-16)
+## Phase 8 - Security hardening, Developer Tarex and GitHub integration (2026-12-16)
 
 - [x] Remote Git approval token now requires a native Rust-owned confirmation
       dialog; renderer cannot mint tokens; fetch remembered per session.

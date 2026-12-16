@@ -61,17 +61,11 @@ fn valid_segment(value: &str) -> bool {
 pub(crate) fn parse_github_remote(remote: &str) -> Option<(String, String)> {
     let trimmed = remote.trim().trim_end_matches('/');
     let without_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let rest = if let Some(rest) = without_git.strip_prefix("https://github.com/") {
-        rest
-    } else if let Some(rest) = without_git.strip_prefix("http://github.com/") {
-        rest
-    } else if let Some(rest) = without_git.strip_prefix("git@github.com:") {
-        rest
-    } else if let Some(rest) = without_git.strip_prefix("ssh://git@github.com/") {
-        rest
-    } else {
-        return None;
-    };
+    let rest = without_git
+        .strip_prefix("https://github.com/")
+        .or_else(|| without_git.strip_prefix("http://github.com/"))
+        .or_else(|| without_git.strip_prefix("git@github.com:"))
+        .or_else(|| without_git.strip_prefix("ssh://git@github.com/"))?;
     let mut parts = rest.split('/');
     let owner = parts.next()?;
     let name = parts.next()?;
@@ -119,7 +113,7 @@ fn git_push_env(token: &str) -> Vec<(String, String)> {
 
 pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = *chunk.get(1).unwrap_or(&0) as u32;
@@ -273,7 +267,6 @@ struct PrInput {
     codespace_root: std::path::PathBuf,
     title: String,
     description: String,
-    base: String,
     token: String,
     branch: String,
 }
@@ -410,7 +403,6 @@ pub async fn github_submit_pr(
         codespace_root: codespace,
         title: title.clone(),
         description: description.clone(),
-        base: base.clone(),
         token: token.clone(),
         branch: branch.clone(),
     };

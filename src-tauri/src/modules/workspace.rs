@@ -198,6 +198,35 @@ impl WorkspaceRegistry {
         Ok(authorized)
     }
 
+    /// Returns the most specific authorized root (or writable picked path)
+    /// that contains `target`. Used to anchor handle-relative filesystem
+    /// mutations. A picked file is anchored at its parent because only that
+    /// exact file path is authorized, and the operation uses the final
+    /// component only.
+    pub fn authorization_root(&self, target: &Path) -> Option<PathBuf> {
+        let best_root = self
+            .roots
+            .lock()
+            .expect("workspace registry poisoned")
+            .iter()
+            .filter(|root| target.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .cloned();
+        if best_root.is_some() {
+            return best_root;
+        }
+        let picked = self.picked.lock().expect("picked path registry poisoned");
+        let entry = picked
+            .iter()
+            .filter(|entry| entry.writable && target.starts_with(&entry.path))
+            .max_by_key(|entry| entry.path.components().count())?;
+        if entry.path == target && !entry.path.is_dir() {
+            entry.path.parent().map(Path::to_path_buf)
+        } else {
+            Some(entry.path.clone())
+        }
+    }
+
     /// Whether `target` sits at or under a previously picked path.
     ///
     /// `Path::starts_with` compares whole components, so granting a file never

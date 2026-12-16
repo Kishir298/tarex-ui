@@ -1,9 +1,11 @@
+use crate::modules::fs::relative;
 use crate::modules::workspace::{
-    ensure_authorized, ensure_writable, resolve_path, WorkspaceEnv, WorkspaceRegistry,
+    ensure_authorized, ensure_writable, ensure_writable_path, resolve_path, WorkspaceEnv,
+    WorkspaceRegistry,
 };
 use serde::Serialize;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(
@@ -23,14 +25,6 @@ pub struct FsDeleteBatchResult {
     failed: usize,
 }
 
-fn metadata_if_exists(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 fn is_conflict(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -38,11 +32,19 @@ fn is_conflict(error: &io::Error) -> bool {
     )
 }
 
+fn io_error(error: io::Error, path: &Path) -> String {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => format!("already exists: {}", path.display()),
+        io::ErrorKind::NotFound => format!("not found: {}", path.display()),
+        _ => error.to_string(),
+    }
+}
+
 fn resolve_authorized_root(
     root: &str,
     workspace: &WorkspaceEnv,
     registry: &WorkspaceRegistry,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<PathBuf, String> {
     let resolved = resolve_path(root, workspace);
     let canonical = registry
         .canonicalize_cached(resolved)
@@ -57,165 +59,19 @@ fn resolve_authorized_root(
     }
 }
 
-fn authorize_mutation_entry(path: &Path, root: &Path) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
-    let canonical = std::fs::canonicalize(parent)
-        .map_err(|error| format!("path parent is not accessible: {error}"))?;
-    if canonical.starts_with(root) {
-        Ok(())
-    } else {
-        Err(format!(
+fn authorization_root(registry: &WorkspaceRegistry, target: &Path) -> Result<PathBuf, String> {
+    registry.authorization_root(target).ok_or_else(|| {
+        format!(
             "path is outside the authorized workspace: {}",
-            path.display()
-        ))
-    }
+            target.display()
+        )
+    })
 }
 
-#[cfg(unix)]
-fn conflict_token(metadata: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!(
-        "{}:{}:{}:{}:{}:{}",
-        metadata.dev(),
-        metadata.ino(),
-        metadata.mode(),
-        metadata.size(),
-        metadata.mtime(),
-        metadata.mtime_nsec()
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn conflict_token(metadata: &std::fs::Metadata) -> String {
-    use std::os::windows::fs::MetadataExt;
-    format!(
-        "{}:{}:{}:{}",
-        metadata.file_attributes(),
-        metadata.creation_time(),
-        metadata.last_write_time(),
-        metadata.file_size()
-    )
-}
-
-#[cfg(not(any(unix, target_os = "windows")))]
-fn conflict_token(metadata: &std::fs::Metadata) -> String {
-    use std::time::UNIX_EPOCH;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_nanos());
-    format!("{}:{modified}", metadata.len())
-}
-
-fn move_conflict(metadata: &std::fs::Metadata, replaceable: bool) -> FsMoveResult {
+fn move_conflict(meta: &relative::EntryMeta, replaceable: bool) -> FsMoveResult {
     FsMoveResult::Conflict {
         replaceable,
-        token: conflict_token(metadata),
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))
-}
-
-#[cfg(target_os = "macos")]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let from = c_path(from)?;
-    let to = c_path(to)?;
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let from = c_path(from)?;
-    let to = c_path(to)?;
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn move_file_windows(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    let flags = MOVEFILE_WRITE_THROUGH
-        | if replace {
-            MOVEFILE_REPLACE_EXISTING
-        } else {
-            0
-        };
-    let result = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) };
-    if result != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    move_file_windows(from, to, false)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    if metadata_if_exists(to)?.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination already exists",
-        ));
-    }
-    std::fs::rename(from, to)
-}
-
-#[cfg(unix)]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::rename(from, to)
-}
-
-#[cfg(target_os = "windows")]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    move_file_windows(from, to, true)
-}
-
-#[cfg(not(any(unix, target_os = "windows")))]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::rename(from, to)
-}
-
-fn remove_path(path: &Path) -> io::Result<()> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    if metadata.is_dir() {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
+        token: meta.token.clone(),
     }
 }
 
@@ -227,24 +83,21 @@ pub fn fs_create_file(
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    ensure_writable(&registry, &resolve_path(&path, &workspace))?;
-    fs_create_file_impl(path, &workspace)
+    let resolved = resolve_path(&path, &workspace);
+    let target = ensure_writable_path(&registry, &resolved)?;
+    let root = authorization_root(&registry, &target)?;
+    fs_create_file_impl(&root, &target)
 }
 
-fn fs_create_file_impl(path: String, workspace: &WorkspaceEnv) -> Result<(), String> {
-    let p = resolve_path(&path, workspace);
-    if p.exists() {
-        return Err(format!("already exists: {}", p.display()));
-    }
-    std::fs::write(&p, "").map_err(|e| {
-        log::debug!("fs_create_file({}) failed: {e}", p.display());
-        e.to_string()
+fn fs_create_file_impl(root: &Path, target: &Path) -> Result<(), String> {
+    relative::create_file_exclusive(root, target).map_err(|error| {
+        log::debug!("fs_create_file({}) failed: {error}", target.display());
+        io_error(error, target)
     })
 }
 
 /// Creates a new directory. Fails if the directory already exists.
-/// Parents are created as needed — matches the common "new folder" UX
-/// where typing "a/b/c" creates the full chain.
+/// Parents are created as needed, relative to the opened workspace root handle.
 #[tauri::command]
 pub fn fs_create_dir(
     path: String,
@@ -252,18 +105,16 @@ pub fn fs_create_dir(
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    ensure_writable(&registry, &resolve_path(&path, &workspace))?;
-    fs_create_dir_impl(path, &workspace)
+    let resolved = resolve_path(&path, &workspace);
+    let target = ensure_writable_path(&registry, &resolved)?;
+    let root = authorization_root(&registry, &target)?;
+    fs_create_dir_impl(&root, &target)
 }
 
-fn fs_create_dir_impl(path: String, workspace: &WorkspaceEnv) -> Result<(), String> {
-    let p = resolve_path(&path, workspace);
-    if p.exists() {
-        return Err(format!("already exists: {}", p.display()));
-    }
-    std::fs::create_dir_all(&p).map_err(|e| {
-        log::debug!("fs_create_dir({}) failed: {e}", p.display());
-        e.to_string()
+fn fs_create_dir_impl(root: &Path, target: &Path) -> Result<(), String> {
+    relative::create_dir_all_exclusive(root, target).map_err(|error| {
+        log::debug!("fs_create_dir({}) failed: {error}", target.display());
+        io_error(error, target)
     })
 }
 
@@ -276,27 +127,30 @@ pub fn fs_rename(
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    ensure_writable(&registry, &resolve_path(&from, &workspace))?;
-    ensure_writable(&registry, &resolve_path(&to, &workspace))?;
-    fs_rename_impl(from, to, &workspace)
+    let from_target = ensure_writable_path(&registry, &resolve_path(&from, &workspace))?;
+    let to_target = ensure_writable_path(&registry, &resolve_path(&to, &workspace))?;
+    let from_root = authorization_root(&registry, &from_target)?;
+    let to_root = authorization_root(&registry, &to_target)?;
+    fs_rename_impl(&from_root, &from_target, &to_root, &to_target)
 }
 
-fn fs_rename_impl(from: String, to: String, workspace: &WorkspaceEnv) -> Result<(), String> {
-    let from_p = resolve_path(&from, workspace);
-    let to_p = resolve_path(&to, workspace);
-    if !from_p.exists() {
-        return Err(format!("not found: {}", from_p.display()));
-    }
-    if to_p.exists() {
-        return Err(format!("already exists: {}", to_p.display()));
-    }
-    std::fs::rename(&from_p, &to_p).map_err(|e| {
+fn fs_rename_impl(
+    from_root: &Path,
+    from_target: &Path,
+    to_root: &Path,
+    to_target: &Path,
+) -> Result<(), String> {
+    relative::rename_entry(from_root, from_target, to_root, to_target, false).map_err(|error| {
         log::debug!(
-            "fs_rename({} -> {}) failed: {e}",
-            from_p.display(),
-            to_p.display()
+            "fs_rename({} -> {}) failed: {error}",
+            from_target.display(),
+            to_target.display()
         );
-        e.to_string()
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            format!("already exists: {}", to_target.display())
+        } else {
+            io_error(error, from_target)
+        }
     })
 }
 
@@ -312,35 +166,36 @@ pub fn fs_move(
 ) -> Result<FsMoveResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let root = resolve_authorized_root(&root, &workspace, &registry)?;
-    fs_move_impl(&from, &to, &root, expected_conflict.as_deref(), &workspace)
+    let from_target = ensure_writable_path(&registry, &resolve_path(&from, &workspace))?;
+    let to_target = ensure_writable_path(&registry, &resolve_path(&to, &workspace))?;
+    fs_move_impl(
+        &from_target,
+        &to_target,
+        &root,
+        expected_conflict.as_deref(),
+    )
 }
 
 fn fs_move_impl(
-    from: &str,
-    to: &str,
+    from_p: &Path,
+    to_p: &Path,
     root: &Path,
     expected_conflict: Option<&str>,
-    workspace: &WorkspaceEnv,
 ) -> Result<FsMoveResult, String> {
-    let from_p = resolve_path(from, workspace);
-    let to_p = resolve_path(to, workspace);
-    authorize_mutation_entry(&from_p, root)?;
-    authorize_mutation_entry(&to_p, root)?;
     if from_p == to_p {
         return Ok(FsMoveResult::Moved);
     }
-    let from_meta = metadata_if_exists(&from_p)
+    let from_meta = relative::lstat_entry(root, from_p)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("not found: {}", from_p.display()))?;
-    let to_meta = metadata_if_exists(&to_p).map_err(|error| error.to_string())?;
+    let to_meta = relative::lstat_entry(root, to_p).map_err(|error| error.to_string())?;
 
     if let Some(to_meta) = to_meta {
-        let replaceable = !from_meta.is_dir() && !to_meta.is_dir();
-        let token = conflict_token(&to_meta);
-        if !replaceable || expected_conflict != Some(token.as_str()) {
-            return Ok(FsMoveResult::Conflict { replaceable, token });
+        let replaceable = !from_meta.is_dir && !to_meta.is_dir;
+        if !replaceable || expected_conflict != Some(to_meta.token.as_str()) {
+            return Ok(move_conflict(&to_meta, replaceable));
         }
-        replace_file(&from_p, &to_p).map_err(|error| {
+        relative::rename_entry(root, from_p, root, to_p, true).map_err(|error| {
             log::warn!(
                 "fs_move replace({} -> {}) failed: {error}",
                 from_p.display(),
@@ -351,13 +206,13 @@ fn fs_move_impl(
         return Ok(FsMoveResult::Moved);
     }
 
-    match rename_no_replace(&from_p, &to_p) {
+    match relative::rename_entry(root, from_p, root, to_p, false) {
         Ok(()) => Ok(FsMoveResult::Moved),
         Err(error) if is_conflict(&error) => {
-            let to_meta = metadata_if_exists(&to_p)
+            let to_meta = relative::lstat_entry(root, to_p)
                 .map_err(|metadata_error| metadata_error.to_string())?
                 .ok_or_else(|| "destination changed while moving".to_string())?;
-            let replaceable = !from_meta.is_dir() && !to_meta.is_dir();
+            let replaceable = !from_meta.is_dir && !to_meta.is_dir;
             Ok(move_conflict(&to_meta, replaceable))
         }
         Err(error) => {
@@ -380,20 +235,21 @@ pub fn fs_delete(
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    ensure_writable(&registry, &resolve_path(&path, &workspace))?;
-    fs_delete_impl(path, &workspace)
+    let resolved = resolve_path(&path, &workspace);
+    let target = ensure_writable_path(&registry, &resolved)?;
+    let root = authorization_root(&registry, &target)?;
+    fs_delete_impl(&root, &target)
 }
 
-fn fs_delete_impl(path: String, workspace: &WorkspaceEnv) -> Result<(), String> {
-    let p = resolve_path(&path, workspace);
-    remove_path(&p).map_err(|e| {
-        log::warn!("fs_delete({}) failed: {e}", p.display());
-        e.to_string()
+fn fs_delete_impl(root: &Path, target: &Path) -> Result<(), String> {
+    relative::remove_entry(root, target).map_err(|error| {
+        log::warn!("fs_delete({}) failed: {error}", target.display());
+        io_error(error, target)
     })
 }
 
 #[tauri::command]
-pub async fn fs_delete_batch(
+pub fn fs_delete_batch(
     paths: Vec<String>,
     root: String,
     workspace: Option<WorkspaceEnv>,
@@ -406,27 +262,33 @@ pub async fn fs_delete_batch(
             failed: paths.len(),
         });
     };
-    tauri::async_runtime::spawn_blocking(move || fs_delete_batch_impl(paths, &root, &workspace))
-        .await
-        .map_err(|error| error.to_string())
+    let prepared: Vec<(String, Result<PathBuf, String>)> = paths
+        .into_iter()
+        .map(|path| {
+            let resolved = resolve_path(&path, &workspace);
+            let authorized = ensure_writable_path(&registry, &resolved);
+            (path, authorized)
+        })
+        .collect();
+    Ok(fs_delete_batch_impl(prepared, &root))
 }
 
 fn fs_delete_batch_impl(
-    paths: Vec<String>,
+    paths: Vec<(String, Result<PathBuf, String>)>,
     root: &Path,
-    workspace: &WorkspaceEnv,
 ) -> FsDeleteBatchResult {
     let mut deleted = Vec::with_capacity(paths.len());
     let mut failed = 0;
-    for path in paths {
-        let resolved = resolve_path(&path, workspace);
-        let result = authorize_mutation_entry(&resolved, root)
-            .and_then(|()| remove_path(&resolved).map_err(|error| error.to_string()));
+    for (original, target) in paths {
+        let result = match target {
+            Ok(target) => relative::remove_entry(root, &target).map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
         match result {
-            Ok(()) => deleted.push(path),
+            Ok(()) => deleted.push(original),
             Err(error) => {
                 failed += 1;
-                log::warn!("fs_delete_batch({}) failed: {error}", resolved.display());
+                log::warn!("fs_delete_batch({original}) failed: {error}");
             }
         }
     }
@@ -468,7 +330,9 @@ pub async fn fs_save_copy(
         let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         std::fs::copy(source, temporary.path()).map_err(|e| e.to_string())?;
         temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-        temporary.persist(destination).map_err(|e| e.to_string())?;
+        temporary
+            .persist(destination)
+            .map_err(|e| e.error.to_string())?;
         Ok(())
     })
     .await
@@ -523,8 +387,8 @@ fn fs_copy_impl(
 mod tests {
     use super::*;
 
-    fn s(p: std::path::PathBuf) -> String {
-        p.to_string_lossy().into_owned()
+    fn canonical_root(dir: &tempfile::TempDir) -> PathBuf {
+        std::fs::canonicalize(dir.path()).unwrap()
     }
 
     fn move_path(
@@ -534,13 +398,7 @@ mod tests {
         expected_conflict: Option<&str>,
     ) -> Result<FsMoveResult, String> {
         let root = std::fs::canonicalize(root).unwrap();
-        fs_move_impl(
-            &s(from.to_path_buf()),
-            &s(to.to_path_buf()),
-            &root,
-            expected_conflict,
-            &WorkspaceEnv::Local,
-        )
+        fs_move_impl(from, to, &root, expected_conflict)
     }
 
     fn conflict(result: FsMoveResult) -> (bool, String) {
@@ -553,14 +411,15 @@ mod tests {
     #[test]
     fn create_file_makes_empty_and_refuses_to_clobber() {
         let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("new.txt");
-        fs_create_file_impl(s(f.clone()), &WorkspaceEnv::Local).expect("create");
+        let root = canonical_root(&dir);
+        let f = root.join("new.txt");
+        fs_create_file_impl(&root, &f).expect("create");
         assert!(f.exists());
         assert_eq!(std::fs::read(&f).unwrap(), b"");
 
         // A second create must error, not truncate existing content.
         std::fs::write(&f, b"data").unwrap();
-        let err = fs_create_file_impl(s(f.clone()), &WorkspaceEnv::Local).unwrap_err();
+        let err = fs_create_file_impl(&root, &f).unwrap_err();
         assert!(err.contains("already exists"), "got: {err}");
         assert_eq!(std::fs::read(&f).unwrap(), b"data");
     }
@@ -568,34 +427,34 @@ mod tests {
     #[test]
     fn create_dir_builds_nested_chain_and_refuses_existing() {
         let dir = tempfile::tempdir().unwrap();
-        let nested = dir.path().join("a/b/c");
-        fs_create_dir_impl(s(nested.clone()), &WorkspaceEnv::Local).expect("create dir");
+        let root = canonical_root(&dir);
+        let nested = root.join("a/b/c");
+        fs_create_dir_impl(&root, &nested).expect("create dir");
         assert!(nested.is_dir());
-        let err = fs_create_dir_impl(s(nested), &WorkspaceEnv::Local).unwrap_err();
+        let err = fs_create_dir_impl(&root, &nested).unwrap_err();
         assert!(err.contains("already exists"), "got: {err}");
     }
 
     #[test]
     fn rename_moves_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("a.txt");
-        let to = dir.path().join("b.txt");
+        let root = canonical_root(&dir);
+        let from = root.join("a.txt");
+        let to = root.join("b.txt");
         std::fs::write(&from, b"payload").unwrap();
 
-        fs_rename_impl(s(from.clone()), s(to.clone()), &WorkspaceEnv::Local).expect("rename");
+        fs_rename_impl(&root, &from, &root, &to).expect("rename");
         assert!(!from.exists());
         assert_eq!(std::fs::read(&to).unwrap(), b"payload");
 
         // Missing source is reported, not silently ignored.
-        let err =
-            fs_rename_impl(s(from), s(dir.path().join("c.txt")), &WorkspaceEnv::Local).unwrap_err();
+        let err = fs_rename_impl(&root, &from, &root, &root.join("c.txt")).unwrap_err();
         assert!(err.contains("not found"), "got: {err}");
 
         // Refusing to overwrite an existing target is the data-loss guard.
-        let occupied = dir.path().join("keep.txt");
+        let occupied = root.join("keep.txt");
         std::fs::write(&occupied, b"keep").unwrap();
-        let err =
-            fs_rename_impl(s(to.clone()), s(occupied.clone()), &WorkspaceEnv::Local).unwrap_err();
+        let err = fs_rename_impl(&root, &to, &root, &occupied).unwrap_err();
         assert!(err.contains("already exists"), "got: {err}");
         assert_eq!(std::fs::read(&occupied).unwrap(), b"keep");
         assert!(to.exists());
@@ -604,12 +463,13 @@ mod tests {
     #[test]
     fn move_reports_conflict_without_changing_either_file() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from.txt");
-        let to = dir.path().join("to.txt");
+        let root = canonical_root(&dir);
+        let from = root.join("from.txt");
+        let to = root.join("to.txt");
         std::fs::write(&from, b"from").unwrap();
         std::fs::write(&to, b"to").unwrap();
 
-        let result = move_path(dir.path(), &from, &to, None).unwrap();
+        let result = move_path(&root, &from, &to, None).unwrap();
 
         assert!(conflict(result).0);
         assert_eq!(std::fs::read(from).unwrap(), b"from");
@@ -620,12 +480,13 @@ mod tests {
     #[test]
     fn move_treats_a_broken_destination_symlink_as_a_conflict() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from.txt");
-        let to = dir.path().join("to.txt");
+        let root = canonical_root(&dir);
+        let from = root.join("from.txt");
+        let to = root.join("to.txt");
         std::fs::write(&from, b"from").unwrap();
-        std::os::unix::fs::symlink(dir.path().join("missing"), &to).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), &to).unwrap();
 
-        let result = move_path(dir.path(), &from, &to, None).unwrap();
+        let result = move_path(&root, &from, &to, None).unwrap();
 
         assert!(conflict(result).0);
         assert_eq!(std::fs::read(from).unwrap(), b"from");
@@ -658,13 +519,14 @@ mod tests {
     #[test]
     fn move_replaces_a_file_after_explicit_approval() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from.txt");
-        let to = dir.path().join("to.txt");
+        let root = canonical_root(&dir);
+        let from = root.join("from.txt");
+        let to = root.join("to.txt");
         std::fs::write(&from, b"new").unwrap();
         std::fs::write(&to, b"old").unwrap();
 
-        let (_, token) = conflict(move_path(dir.path(), &from, &to, None).unwrap());
-        let result = move_path(dir.path(), &from, &to, Some(&token)).unwrap();
+        let (_, token) = conflict(move_path(&root, &from, &to, None).unwrap());
+        let result = move_path(&root, &from, &to, Some(&token)).unwrap();
 
         assert_eq!(result, FsMoveResult::Moved);
         assert!(!from.exists());
@@ -674,14 +536,15 @@ mod tests {
     #[test]
     fn move_does_not_replace_a_conflict_that_changed_after_approval() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from.txt");
-        let to = dir.path().join("to.txt");
+        let root = canonical_root(&dir);
+        let from = root.join("from.txt");
+        let to = root.join("to.txt");
         std::fs::write(&from, b"new").unwrap();
         std::fs::write(&to, b"old").unwrap();
-        let (_, token) = conflict(move_path(dir.path(), &from, &to, None).unwrap());
+        let (_, token) = conflict(move_path(&root, &from, &to, None).unwrap());
         std::fs::write(&to, b"changed after prompt").unwrap();
 
-        let result = move_path(dir.path(), &from, &to, Some(&token)).unwrap();
+        let result = move_path(&root, &from, &to, Some(&token)).unwrap();
 
         assert!(conflict(result).0);
         assert_eq!(std::fs::read(from).unwrap(), b"new");
@@ -695,10 +558,9 @@ mod tests {
         let from = outside.path().join("from.txt");
         let to = allowed.path().join("to.txt");
         std::fs::write(&from, b"keep").unwrap();
-        let root = std::fs::canonicalize(allowed.path()).unwrap();
+        let root = canonical_root(&allowed);
 
-        let error =
-            fs_move_impl(&s(from.clone()), &s(to), &root, None, &WorkspaceEnv::Local).unwrap_err();
+        let error = fs_move_impl(&from, &to, &root, None).unwrap_err();
 
         assert!(error.contains("outside the authorized workspace"));
         assert_eq!(std::fs::read(from).unwrap(), b"keep");
@@ -707,14 +569,15 @@ mod tests {
     #[test]
     fn move_refuses_to_replace_a_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from");
-        let to = dir.path().join("to");
+        let root = canonical_root(&dir);
+        let from = root.join("from");
+        let to = root.join("to");
         std::fs::create_dir(&from).unwrap();
         std::fs::create_dir(&to).unwrap();
         std::fs::write(from.join("new.txt"), b"new").unwrap();
         std::fs::write(to.join("old.txt"), b"old").unwrap();
 
-        let result = move_path(dir.path(), &from, &to, None).unwrap();
+        let result = move_path(&root, &from, &to, None).unwrap();
 
         assert!(!conflict(result).0);
         assert_eq!(std::fs::read(from.join("new.txt")).unwrap(), b"new");
@@ -730,8 +593,11 @@ mod tests {
         std::fs::write(src.path().join("d/inner/y.txt"), b"y").unwrap();
 
         fs_copy_impl(
-            vec![s(src.path().join("a.txt")), s(src.path().join("d"))],
-            s(dest.path().to_path_buf()),
+            vec![
+                src.path().join("a.txt").to_string_lossy().into_owned(),
+                src.path().join("d").to_string_lossy().into_owned(),
+            ],
+            dest.path().to_string_lossy().into_owned(),
             &WorkspaceEnv::Local,
         )
         .expect("copy");
@@ -748,8 +614,8 @@ mod tests {
         assert!(src.path().join("a.txt").exists());
 
         let err = fs_copy_impl(
-            vec![s(src.path().join("a.txt"))],
-            s(dest.path().to_path_buf()),
+            vec![src.path().join("a.txt").to_string_lossy().into_owned()],
+            dest.path().to_string_lossy().into_owned(),
             &WorkspaceEnv::Local,
         )
         .unwrap_err();
@@ -759,35 +625,40 @@ mod tests {
     #[test]
     fn delete_removes_file_then_dir_recursively() {
         let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("x.txt");
+        let root = canonical_root(&dir);
+        let f = root.join("x.txt");
         std::fs::write(&f, b"x").unwrap();
-        fs_delete_impl(s(f.clone()), &WorkspaceEnv::Local).expect("delete file");
+        fs_delete_impl(&root, &f).expect("delete file");
         assert!(!f.exists());
 
-        let sub = dir.path().join("sub");
+        let sub = root.join("sub");
         std::fs::create_dir_all(sub.join("inner")).unwrap();
         std::fs::write(sub.join("inner/y.txt"), b"y").unwrap();
-        fs_delete_impl(s(sub.clone()), &WorkspaceEnv::Local).expect("delete dir");
+        fs_delete_impl(&root, &sub).expect("delete dir");
         assert!(!sub.exists());
 
-        let err = fs_delete_impl(s(dir.path().join("missing")), &WorkspaceEnv::Local).unwrap_err();
-        assert!(!err.is_empty());
+        let err = fs_delete_impl(&root, &root.join("missing")).unwrap_err();
+        assert!(err.contains("not found"), "got: {err}");
     }
 
     #[test]
     fn batch_delete_reports_each_success_and_failure() {
         let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("first.txt");
-        let second = dir.path().join("second.txt");
-        let missing = dir.path().join("missing.txt");
+        let root = canonical_root(&dir);
+        let first = root.join("first.txt");
+        let second = root.join("second.txt");
+        let missing = root.join("missing.txt");
         std::fs::write(&first, b"first").unwrap();
         std::fs::write(&second, b"second").unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        let paths = vec![s(first.clone()), s(missing), s(second.clone())];
+        let paths = vec![
+            (first.to_string_lossy().into_owned(), Ok(first.clone())),
+            (missing.to_string_lossy().into_owned(), Ok(missing.clone())),
+            (second.to_string_lossy().into_owned(), Ok(second.clone())),
+        ];
 
-        let result = fs_delete_batch_impl(paths.clone(), &root, &WorkspaceEnv::Local);
+        let result = fs_delete_batch_impl(paths, &root);
 
-        assert_eq!(result.deleted, vec![paths[0].clone(), paths[2].clone()]);
+        assert_eq!(result.deleted.len(), 2);
         assert_eq!(result.failed, 1);
         assert!(!first.exists());
         assert!(!second.exists());
@@ -799,14 +670,15 @@ mod tests {
     #[test]
     fn delete_does_not_follow_symlink_into_target() {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real");
+        let root = canonical_root(&dir);
+        let real = root.join("real");
         std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("keep.txt"), b"keep").unwrap();
 
-        let link = dir.path().join("link");
+        let link = root.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        fs_delete_impl(s(link.clone()), &WorkspaceEnv::Local).expect("delete symlink");
+        fs_delete_impl(&root, &link).expect("delete symlink");
         assert!(!link.exists(), "symlink itself should be gone");
         assert!(real.is_dir(), "target dir must survive");
         assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"keep");

@@ -1,0 +1,14 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <!--
+    Single-file artifact configuration for the Tauri `signCommand` hook.
+    scripts/sign-windows.mjs uploads one PE file per request (the app exe,
+    sidecars, NSIS installer and uninstaller), so the root element has no path
+    attribute. Create a SignPath artifact configuration from this file and set
+    the repository variable SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG to its
+    slug. Installers uploaded as one ZIP still use
+    windows-artifact-configuration.xml.
+  -->
+  <pe-file>
+    <authenticode-sign />
+  </pe-file>
+</artifact-configuration>

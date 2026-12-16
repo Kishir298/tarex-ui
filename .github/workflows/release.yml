@@ -72,6 +72,7 @@ jobs:
       SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
       SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
       SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+      SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -100,7 +101,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build --ci --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config '{"bundle":{"createUpdaterArtifacts":true}}'
+        run: |
+          set -euo pipefail
+          config='{"bundle":{"createUpdaterArtifacts":true}}'
+          if [[ "$RUNNER_OS" == "Windows" && -n "$SIGNPATH_API_TOKEN" && -n "$SIGNPATH_ORGANIZATION_ID" && -n "$SIGNPATH_BINARY_ARTIFACT_CONFIGURATION_SLUG" ]]; then
+            config='{"bundle":{"createUpdaterArtifacts":true,"windows":{"signCommand":{"cmd":"node","args":["../scripts/sign-windows.mjs","%1"]}}}}'
+          fi
+          pnpm tauri build --ci --target '${{ matrix.target }}' --bundles '${{ matrix.bundles }}' --config "$config"
       - name: Keep AppImage compatible with newer Wayland hosts
         if: runner.os == 'Linux'
         run: bash scripts/fix-appimage.sh 'src-tauri/target/${{ matrix.target }}/release/bundle/appimage'

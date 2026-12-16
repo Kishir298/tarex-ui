@@ -16,14 +16,9 @@ import {
   invalidateRepoDiffs,
   workingDiffKey,
 } from "@/modules/editor/lib/diffCache";
-import { recordAudit } from "@/lib/audit";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  type GitRemoteAction,
-  type GitRemoteApproval,
-  remoteActionAuditDetail,
-} from "./gitSafety";
+import type { GitRemoteAction } from "./gitSafety";
 import type { SourceControlSummary } from "./useSourceControl";
 
 type PanelState = "closed" | "loading" | "no-repo" | "ready" | "error";
@@ -100,7 +95,6 @@ type SourceControlPanelState = {
   stagedEmptyText: string;
   unstagedEmptyText: string;
   pendingDiscard: PendingDiscard | null;
-  pendingRemoteApproval: GitRemoteApproval | null;
   setCommitMessage: (value: string) => void;
   refresh: () => Promise<void>;
   selectEntry: (entry: SourceControlEntry) => Promise<void>;
@@ -120,8 +114,6 @@ type SourceControlPanelState = {
   commit: () => Promise<void>;
   push: () => Promise<void>;
   requestRemoteAction: (action: GitRemoteAction) => void;
-  confirmRemoteAction: () => Promise<void>;
-  cancelRemoteAction: () => void;
 };
 
 function normalizeError(error: unknown): string {
@@ -413,8 +405,6 @@ export function useSourceControlPanel(
     | { scope: "all"; entries: SourceControlEntry[] }
     | null
   >(null);
-  const [pendingRemoteAction, setPendingRemoteAction] =
-    useState<GitRemoteAction | null>(null);
   const selectedRef = useRef<DiffSelection | null>(null);
   const reconcileTimerRef = useRef(0);
 
@@ -970,19 +960,8 @@ export function useSourceControlPanel(
     }
   }, [commitMessage, repo, summary]);
 
-  const requestRemoteAction = useCallback(
-    (action: GitRemoteAction) => {
-      if (!repo) return;
-      setActionMessage(null);
-      setActionError(null);
-      setPendingRemoteAction(action);
-    },
-    [repo],
-  );
-
   const runApprovedRemoteAction = useCallback(
     async (action: GitRemoteAction) => {
-      setPendingRemoteAction(null);
       setActionMessage(null);
       setActionError(null);
       const result = await summary.runRemoteAction(action, {
@@ -1009,40 +988,19 @@ export function useSourceControlPanel(
     [status?.upstream, summary],
   );
 
-  const confirmRemoteAction = useCallback(async () => {
-    if (!pendingRemoteAction) return;
-    await runApprovedRemoteAction(pendingRemoteAction);
-  }, [pendingRemoteAction, runApprovedRemoteAction]);
-
-  const cancelRemoteAction = useCallback(() => {
-    if (pendingRemoteAction && repo) {
-      recordAudit(
-        "git-remote",
-        "denied",
-        remoteActionAuditDetail({
-          action: pendingRemoteAction,
-          repoRoot: repo.repoRoot,
-          upstream: status?.upstream ?? null,
-          branch: status?.branch ?? null,
-        }),
-      );
-    }
-    setPendingRemoteAction(null);
-  }, [pendingRemoteAction, repo, status]);
+  // The confirmation prompt is a native dialog owned by Rust (see
+  // `git_approval_grant`). The renderer only starts the request.
+  const requestRemoteAction = useCallback(
+    (action: GitRemoteAction) => {
+      if (!repo) return;
+      void runApprovedRemoteAction(action);
+    },
+    [repo, runApprovedRemoteAction],
+  );
 
   const push = useCallback(async () => {
     requestRemoteAction("push");
   }, [requestRemoteAction]);
-
-  const pendingRemoteApproval = useMemo<GitRemoteApproval | null>(() => {
-    if (!pendingRemoteAction || !repo) return null;
-    return {
-      action: pendingRemoteAction,
-      repoRoot: repo.repoRoot,
-      upstream: status?.upstream ?? null,
-      branch: status?.branch ?? null,
-    };
-  }, [pendingRemoteAction, repo, status]);
 
   const pendingDiscardView = useMemo<PendingDiscard | null>(() => {
     if (!pendingDiscard) return null;
@@ -1086,7 +1044,6 @@ export function useSourceControlPanel(
     stagedEmptyText,
     unstagedEmptyText,
     pendingDiscard: pendingDiscardView,
-    pendingRemoteApproval,
     setCommitMessage,
     refresh,
     selectEntry,
@@ -1106,7 +1063,5 @@ export function useSourceControlPanel(
     commit,
     push,
     requestRemoteAction,
-    confirmRemoteAction,
-    cancelRemoteAction,
   };
 }

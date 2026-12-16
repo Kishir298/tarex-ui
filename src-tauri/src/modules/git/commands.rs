@@ -1,4 +1,5 @@
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
 use crate::modules::audit;
 use crate::modules::git::approval::GitApprovalState;
@@ -156,16 +157,70 @@ pub async fn git_commit(
     .await
 }
 
+fn remote_action_prompt(action: &str) -> Option<&'static str> {
+    match action {
+        "fetch" => Some("Fetch from the configured remote. No local files change."),
+        "pull" => Some("Pull from the configured remote and fast-forward the current branch."),
+        "push" => Some("Push local commits to the configured remote. This publishes your work."),
+        _ => None,
+    }
+}
+
+/// Ask the user in a native dialog. The renderer cannot skip or pre-answer
+/// this prompt: it is the human-approval boundary for remote Git actions.
+fn confirm_remote_action(
+    app: &AppHandle,
+    state: &GitApprovalState,
+    repo_root: &str,
+    action: &str,
+) -> Result<(), String> {
+    let Some(summary) = remote_action_prompt(action) else {
+        return Err(format!("unknown remote git action: {action}"));
+    };
+    if action == "fetch" && state.session_fetch_allowed(repo_root) {
+        return Ok(());
+    }
+    let answer = app
+        .dialog()
+        .message(format!(
+            "Tarex wants to run a remote Git action.\n\n{summary}\n\nRepository:\n{repo_root}\n\n\
+             Only allow this if you trust the repository and its configured remote."
+        ))
+        .title("Confirm remote Git action")
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show_with_result();
+    if answer != MessageDialogResult::Ok {
+        audit::record(
+            "git-remote",
+            "denied",
+            &format!("user declined action={action} repoRoot={repo_root}"),
+        );
+        return Err(format!("remote git {action} was declined"));
+    }
+    if action == "fetch" {
+        state.remember_session_fetch(repo_root);
+    }
+    Ok(())
+}
+
 /// Mint a single-use approval token for one remote action on one repository.
-/// The renderer asks the user first; the action commands below refuse to run
-/// without the token this returns.
+/// The token is only issued after the user confirms the native dialog above.
+/// The action commands refuse to run without the token this returns.
 #[tauri::command]
-pub fn git_approval_grant(
+pub async fn git_approval_grant(
+    app: AppHandle,
     repo_root: String,
     action: String,
     state: State<'_, GitApprovalState>,
 ) -> Result<String, String> {
-    state.grant(&repo_root, &action)
+    confirm_remote_action(&app, state.inner(), &repo_root, &action)?;
+    let token = state.grant(&repo_root, &action)?;
+    audit::record(
+        "git-remote",
+        "allowed",
+        &format!("approved action={action} repoRoot={repo_root}"),
+    );
+    Ok(token)
 }
 
 /// Consume the approval token before a remote action runs. A missing, reused,

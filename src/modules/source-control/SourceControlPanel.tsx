@@ -78,7 +78,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { remoteActionApprovalCopy } from "./gitSafety";
 import {
   repositoryTargetIsPending,
   type SourceControlRepositoryTarget,
@@ -402,9 +401,6 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 }: Props) {
   const scm = useSourceControlPanel(open, sourceControl, onOpenDiff);
   const gitIntegration = usePreferencesStore((s) => s.gitIntegration);
-  const remoteApprovalCopy = scm.pendingRemoteApproval
-    ? remoteActionApprovalCopy(scm.pendingRemoteApproval)
-    : null;
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1067,30 +1063,6 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           </>
         ) : null}
       </aside>
-
-      <AlertDialog
-        open={scm.pendingRemoteApproval !== null}
-        onOpenChange={(o) => {
-          if (!o) scm.cancelRemoteAction();
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{remoteApprovalCopy?.title}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {remoteApprovalCopy?.description}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => scm.cancelRemoteAction()}>
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction onClick={() => void scm.confirmRemoteAction()}>
-              {remoteApprovalCopy?.confirmLabel}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <AlertDialog
         open={scm.pendingDiscard !== null}

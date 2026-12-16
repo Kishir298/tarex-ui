@@ -1,19 +1,19 @@
 //! Single-use approval tokens for remote Git actions.
 //!
 //! `git_fetch`, `git_pull_ff_only` and `git_push` talk to a remote. The
-//! renderer asks the user in a confirmation dialog first, then mints a token
-//! through the `git_approval_grant` command and passes it to the action. Each
-//! command consumes the token before it runs `git`, so a direct IPC call
-//! without a matching, unused, unexpired approval is refused at the native
-//! boundary instead of relying on the renderer's own check.
+//! `git_approval_grant` command shows a native confirmation dialog owned by
+//! Rust and only mints a token after the user answers it. The renderer cannot
+//! mint a token on its own, so a compromised webview cannot approve a remote
+//! action without a human seeing the prompt.
 //!
-//! This is defence in depth, not a barrier against a compromised renderer:
-//! the renderer can call `git_approval_grant` itself. It does guarantee that
-//! every remote action carries an explicit, single-use approval bound to one
-//! repository and one action, and that a missing or reused approval is
-//! recorded in the audit log.
+//! Each token is bound to one repository and one action and is consumed before
+//! the command runs `git`. Missing, reused, expired or mismatched tokens are
+//! refused at the native boundary and recorded in the audit log. A plain fetch
+//! is remembered for the session after its first native confirmation so the
+//! opt-in background fetch does not prompt on every refresh; push and pull
+//! always ask again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -38,6 +38,8 @@ pub const APPROVAL_ERROR: &str = "remote git action is not approved";
 #[derive(Default)]
 pub struct GitApprovalState {
     pending: Mutex<HashMap<String, PendingApproval>>,
+    /// Repositories whose read-only fetch the user confirmed this session.
+    session_fetch: Mutex<HashSet<String>>,
     counter: AtomicU64,
 }
 
@@ -112,6 +114,32 @@ impl GitApprovalState {
             },
         );
         Ok(token)
+    }
+
+    /// `true` when the user already confirmed a fetch for this repository in
+    /// the current process. Only the read-only fetch is remembered.
+    pub fn session_fetch_allowed(&self, repo_root: &str) -> bool {
+        let key = normalize_repo_root(repo_root);
+        self.session_fetch
+            .lock()
+            .expect("git approval state poisoned")
+            .contains(&key)
+    }
+
+    /// Remembers a confirmed fetch for this session. Other actions are ignored
+    /// because they change local state or publish work to a remote.
+    pub fn remember_session_fetch(&self, repo_root: &str) {
+        let key = normalize_repo_root(repo_root);
+        if key.is_empty() {
+            return;
+        }
+        let mut set = self
+            .session_fetch
+            .lock()
+            .expect("git approval state poisoned");
+        if set.len() < MAX_PENDING {
+            set.insert(key);
+        }
     }
 
     /// Use an approval. The token is removed before it is checked, so a
@@ -232,6 +260,15 @@ mod tests {
         assert!(state.grant("C:/repo", "checkout").is_err());
         assert!(state.grant("", "push").is_err());
         assert_eq!(state.pending_len(), 0);
+    }
+
+    #[test]
+    fn only_fetch_is_remembered_for_the_session() {
+        let state = GitApprovalState::default();
+        assert!(!state.session_fetch_allowed("C:/repo"));
+        state.remember_session_fetch("C:\\repo\\");
+        assert!(state.session_fetch_allowed("C:/repo"));
+        assert!(!state.session_fetch_allowed("C:/other"));
     }
 
     #[test]

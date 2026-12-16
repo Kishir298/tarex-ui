@@ -1,14 +1,13 @@
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-use std::{fs, io::Write};
+use std::{fs, io::Read, io::Write};
 
 use serde::Serialize;
 use tauri::Emitter;
 use tempfile::NamedTempFile;
 
 use crate::modules::workspace::{
-    ensure_authorized, ensure_authorized_path, ensure_writable_path, resolve_path, WorkspaceEnv,
-    WorkspaceRegistry,
+    ensure_authorized, ensure_authorized_path, resolve_path, WorkspaceEnv, WorkspaceRegistry,
 };
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
@@ -57,6 +56,58 @@ fn mtime_millis(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+/// Identity of the file a metadata record describes. Used to confirm that an
+/// already-open handle still points at the path that passed authorization,
+/// closing the window where a symlink is swapped after validation.
+#[cfg(unix)]
+fn identity_token(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(target_os = "windows")]
+fn identity_token(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::windows::fs::MetadataExt;
+    // Creation time, size and attributes are the stable fields std exposes on
+    // every supported Windows toolchain. Unix uses real device/inode ids.
+    (
+        meta.creation_time(),
+        meta.last_write_time() ^ meta.file_size().rotate_left(1),
+    )
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn identity_token(meta: &fs::Metadata) -> (u64, u64) {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    (modified, meta.len())
+}
+
+/// Opens `target` and proves, after the handle exists, that the path still
+/// resolves to an authorized file and that the handle is that same file. A
+/// local writer that swaps a component to a symlink between the pre-check and
+/// the open makes the second canonicalization or identity check fail.
+fn open_verified_authorized(
+    registry: &WorkspaceRegistry,
+    target: &Path,
+) -> Result<(fs::File, fs::Metadata), String> {
+    let file = fs::File::open(target).map_err(|e| {
+        log::debug!("fs_read_file open({}) failed: {e}", target.display());
+        e.to_string()
+    })?;
+    let handle_meta = file.metadata().map_err(|e| e.to_string())?;
+    let actual = fs::canonicalize(target).map_err(|e| e.to_string())?;
+    ensure_authorized_path(registry, &actual)?;
+    let actual_meta = fs::metadata(&actual).map_err(|e| e.to_string())?;
+    if identity_token(&handle_meta) != identity_token(&actual_meta) {
+        return Err("path changed while it was being opened".into());
+    }
+    Ok((file, handle_meta))
+}
+
 #[tauri::command]
 pub async fn fs_read_file(
     path: String,
@@ -65,16 +116,12 @@ pub async fn fs_read_file(
     registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<ReadResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    let target = ensure_writable_path(&registry, &resolve_path(&path, &workspace))?;
-    read_file_sync(&target, force.unwrap_or(false))
+    let target = ensure_authorized_path(&registry, &resolve_path(&path, &workspace))?;
+    let (file, meta) = open_verified_authorized(&registry, &target)?;
+    read_opened_file(file, meta, force.unwrap_or(false))
 }
 
-fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
-    let meta = std::fs::metadata(p).map_err(|e| {
-        log::debug!("fs_read_file stat({}) failed: {e}", p.display());
-        e.to_string()
-    })?;
-
+fn read_opened_file(file: fs::File, meta: fs::Metadata, force: bool) -> Result<ReadResult, String> {
     let size = meta.len();
     let limit = if force {
         FORCE_MAX_READ_BYTES
@@ -85,10 +132,16 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::TooLarge { size, limit });
     }
 
-    let bytes = std::fs::read(p).map_err(|e| {
-        log::debug!("fs_read_file read({}) failed: {e}", p.display());
-        e.to_string()
-    })?;
+    let mut bytes = Vec::with_capacity(size.min(limit) as usize);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Ok(ReadResult::TooLarge {
+            size: bytes.len() as u64,
+            limit,
+        });
+    }
 
     // Null-byte sniff on the first chunk. Not perfect (misses UTF-16 BOM
     // cases) but catches the common "this is a PNG" mistake cheaply.
@@ -107,6 +160,13 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
     }
 }
 
+#[cfg(test)]
+fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    let file = fs::File::open(p).map_err(|e| e.to_string())?;
+    read_opened_file(file, meta, force)
+}
+
 #[derive(Serialize, Clone)]
 struct FileWrittenEvent {
     path: String,
@@ -116,14 +176,29 @@ struct FileWrittenEvent {
 
 /// Atomic write via O_EXCL tempfile in the target's parent, then rename.
 /// The random suffix is what blocks pre-staged symlink attacks.
-fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
-    let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
-    })?;
-    let mut tmp = NamedTempFile::new_in(parent)?;
-    tmp.as_file_mut().write_all(content)?;
-    tmp.as_file_mut().sync_all()?;
-    tmp.persist(target).map_err(|e| e.error)?;
+///
+/// `verify` runs immediately before the rename so the caller can confirm the
+/// target and its parent are still the authorized path. A symlink at the
+/// target name is replaced, never written through.
+fn write_atomic(target: &Path, content: &[u8]) -> Result<(), String> {
+    write_atomic_verified(target, content, || Ok(()))
+}
+
+fn write_atomic_verified(
+    target: &Path,
+    content: &[u8],
+    verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "path has no parent".to_string())?;
+    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    tmp.as_file_mut()
+        .write_all(content)
+        .map_err(|e| e.to_string())?;
+    tmp.as_file_mut().sync_all().map_err(|e| e.to_string())?;
+    verify()?;
+    tmp.persist(target).map_err(|e| e.error.to_string())?;
     Ok(())
 }
 
@@ -141,9 +216,22 @@ pub async fn fs_write_file(
     let workspace = WorkspaceEnv::from_option(workspace);
     let target = ensure_authorized_path(&registry, &resolve_path(&path, &workspace))?;
     let original_permissions = fs::metadata(&target).ok().map(|m| m.permissions());
-    write_atomic(&target, content.as_bytes()).map_err(|e| {
+    let reg = &*registry;
+    write_atomic_verified(&target, content.as_bytes(), || {
+        let actual_parent = fs::canonicalize(
+            target
+                .parent()
+                .ok_or_else(|| "path has no parent".to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if Some(actual_parent.as_path()) != target.parent() {
+            return Err("target directory changed while writing".into());
+        }
+        ensure_authorized_path(reg, &target).map(|_| ())
+    })
+    .map_err(|e| {
         log::warn!("fs_write_file({}) failed: {e}", target.display());
-        e.to_string()
+        e
     })?;
 
     if let Some(perms) = original_permissions {
@@ -293,5 +381,52 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
         // The pre-staged symlink target must not have been written through.
         assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn identity_token_distinguishes_different_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let meta_a = std::fs::metadata(&a).unwrap();
+        let meta_b = std::fs::metadata(&b).unwrap();
+        assert_eq!(identity_token(&meta_a), identity_token(&meta_a));
+        assert_ne!(identity_token(&meta_a), identity_token(&meta_b));
+    }
+
+    #[test]
+    fn open_verified_rejects_a_symlink_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside.txt");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(&outside, b"secret").unwrap();
+        let registry = WorkspaceRegistry::default();
+        registry.authorize(&workspace).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = workspace.join("link.txt");
+            symlink(&outside, &link).unwrap();
+            let error = open_verified_authorized(&registry, &link).unwrap_err();
+            assert!(!error.is_empty());
+        }
+        // A normal file inside the workspace still opens.
+        let inside = workspace.join("ok.txt");
+        std::fs::write(&inside, b"ok").unwrap();
+        let (_, meta) = open_verified_authorized(&registry, &inside).unwrap();
+        assert_eq!(meta.len(), 2);
+    }
+
+    #[test]
+    fn write_atomic_verified_refuses_when_verification_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("note.txt");
+        std::fs::write(&target, b"old").unwrap();
+        let result = write_atomic_verified(&target, b"new", || Err("swap".into()));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
     }
 }

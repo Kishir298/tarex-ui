@@ -496,7 +496,7 @@ mod platform {
         DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-        FILE_WRITE_DATA,
+        FILE_WRITE_DATA, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -505,7 +505,8 @@ mod platform {
         | FILE_TRAVERSE
         | FILE_READ_ATTRIBUTES
         | FILE_ADD_FILE
-        | FILE_ADD_SUBDIRECTORY;
+        | FILE_ADD_SUBDIRECTORY
+        | SYNCHRONIZE;
 
     pub struct Handle(HANDLE);
 
@@ -689,7 +690,7 @@ mod platform {
         let handle = nt_create(
             Some(&parent),
             &name,
-            FILE_WRITE_DATA,
+            FILE_WRITE_DATA | SYNCHRONIZE,
             FILE_ATTRIBUTE_NORMAL,
             SHARE_ALL,
             FILE_CREATE,
@@ -752,7 +753,7 @@ mod platform {
         match nt_create(
             Some(parent),
             name,
-            FILE_READ_ATTRIBUTES,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             0,
             SHARE_ALL,
             FILE_OPEN,
@@ -762,7 +763,7 @@ mod platform {
             Err(error) if error.kind() == io::ErrorKind::NotADirectory => nt_create(
                 Some(parent),
                 name,
-                FILE_READ_ATTRIBUTES,
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                 FILE_ATTRIBUTE_DIRECTORY,
                 SHARE_ALL,
                 FILE_OPEN,
@@ -850,9 +851,9 @@ mod platform {
             let is_dir = basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_reparse;
             drop(info_handle);
             let access = if is_dir {
-                DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES
+                DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
             } else {
-                DELETE | FILE_READ_ATTRIBUTES
+                DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
             };
             let options = FILE_OPEN_REPARSE_POINT
                 | FILE_SYNCHRONOUS_IO_NONALERT
@@ -884,9 +885,9 @@ mod platform {
         let (parent, name) = open_parent(root, target)?;
         let is_real_dir = meta.is_dir && !meta.is_symlink;
         let access = if is_real_dir {
-            DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES
+            DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
         } else {
-            DELETE | FILE_READ_ATTRIBUTES
+            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
         };
         let options = FILE_OPEN_REPARSE_POINT
             | FILE_SYNCHRONOUS_IO_NONALERT
@@ -960,7 +961,7 @@ mod platform {
         let source = nt_create(
             Some(&from_parent),
             &from_name,
-            DELETE | FILE_READ_ATTRIBUTES,
+            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             if is_real_dir {
                 FILE_ATTRIBUTE_DIRECTORY
             } else {

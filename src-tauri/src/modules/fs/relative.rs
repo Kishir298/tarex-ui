@@ -478,12 +478,12 @@ mod platform {
     use std::ffi::{c_void, OsStr, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::ptr;
-    use windows_sys::Wdk::Foundation::{OBJECT_ATTRIBUTES, NtClose};
+    use windows_sys::Wdk::Foundation::{NtClose, OBJECT_ATTRIBUTES};
     use windows_sys::Wdk::Storage::FileSystem::{
         FileBasicInformation, FileDirectoryInformation, FileDispositionInformation,
-        FileRenameInformation, FileStandardInformation, NtCreateFile,
-        NtQueryDirectoryFile, NtQueryInformationFile, NtSetInformationFile, FILE_BASIC_INFORMATION,
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_DISPOSITION_INFORMATION,
+        FileRenameInformation, FileStandardInformation, NtCreateFile, NtQueryDirectoryFile,
+        NtQueryInformationFile, NtSetInformationFile, FILE_BASIC_INFORMATION, FILE_CREATE,
+        FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_DISPOSITION_INFORMATION,
         FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
         FILE_STANDARD_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
     };

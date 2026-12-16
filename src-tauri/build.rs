@@ -1,6 +1,27 @@
 fn main() {
     configure_sidecar();
-    tauri_build::build()
+    tauri_build::build();
+    link_windows_test_resources();
+}
+
+/// Tauri links the Windows application manifest (Common Controls v6) into
+/// binary targets only. Test executables need the same manifest because they
+/// link the Tauri dialog stack, which imports `TaskDialogIndirect`. Without
+/// it, Windows fails to start the test executable with 0xc0000139.
+fn link_windows_test_resources() {
+    let Ok(target) = std::env::var("TARGET") else {
+        return;
+    };
+    if !target.contains("windows") {
+        return;
+    }
+    let Ok(out_dir) = std::env::var("OUT_DIR") else {
+        return;
+    };
+    let resource = std::path::Path::new(&out_dir).join("resource.lib");
+    if resource.is_file() {
+        println!("cargo:rustc-link-arg-tests={}", resource.display());
+    }
 }
 
 fn configure_sidecar() {

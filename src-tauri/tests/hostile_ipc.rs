@@ -18,9 +18,13 @@ use tarex_lib::modules::workspace::WorkspaceRegistry;
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
 use tauri::webview::InvokeRequest;
-use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
+use tauri::{WebviewWindow, WebviewWindowBuilder};
 
-fn invoke(window: &WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: Value) -> Result<Value, Value> {
+fn invoke(
+    window: &WebviewWindow<tauri::test::MockRuntime>,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, Value> {
     let url = if cfg!(any(windows, target_os = "android")) {
         "http://tauri.localhost"
     } else {
@@ -44,7 +48,12 @@ fn invoke(window: &WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: Val
     }
 }
 
-fn harness(workspace: &Path) -> (tauri::App<tauri::test::MockRuntime>, WebviewWindow<tauri::test::MockRuntime>) {
+fn harness(
+    workspace: &Path,
+) -> (
+    tauri::App<tauri::test::MockRuntime>,
+    WebviewWindow<tauri::test::MockRuntime>,
+) {
     let registry = WorkspaceRegistry::default();
     registry.authorize(workspace).unwrap();
     let app = mock_builder()
@@ -105,12 +114,7 @@ fn hostile_invoke_cannot_escape_the_workspace_or_read_secrets() {
     assert!(!outside.path().join("new-dir").exists());
 
     // Mutating sensitive names inside the workspace is refused.
-    assert!(invoke(
-        &window,
-        "fs_delete",
-        json!({ "path": env_path })
-    )
-    .is_err());
+    assert!(invoke(&window, "fs_delete", json!({ "path": env_path })).is_err());
     assert!(workspace.join(".env").exists());
 
     // Rename/move outside the root is refused and leaves the source intact.

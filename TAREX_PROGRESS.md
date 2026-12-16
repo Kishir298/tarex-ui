@@ -511,9 +511,17 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
 - [x] Settings > GitHub section: token storage and release list.
 - [x] Documentation updated (README, TAREX.md, security audit, security model,
       Windows code signing).
-- [x] Frontend verification (Windows): `pnpm check-types` pass; focused tests
-      pass; `pnpm build` pass; `pnpm size` pass (total client JS 1.55 MB under
-      1.56 MB budget).
+- [x] Frontend verification (Windows): `pnpm check-types` pass; full suite
+      201 test files / 1483 tests passed, 1 skipped; `pnpm lint` same 88
+      pre-existing warnings, 0 errors; `pnpm build` pass; `pnpm size` pass
+      (total client JS 1.55 MB under 1.56 MB budget); release script checks
+      8/8 pass.
+- [x] CI run 35 (`49800088719`, `1ad77e4`): frontend, cargo fmt, rust (Linux
+      clippy + tests), rust-test (Windows), terminal-test (Windows), smoke
+      (Ubuntu and Windows), and coverage jobs all passed. The two macOS jobs
+      were queued with no runner assigned (`runner_name: null`), the same
+      hosted-runner availability issue seen on run 28; they are not code
+      failures.
 - [ ] Rust compile/tests run locally: blocked by Windows Application Control
       (`os error 4551`) on this workstation; CI is the verifier.
 - [ ] Real GUI inspection of the Developer window, graphical editor, preview,
@@ -541,5 +549,7 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       the branch stays pushed and the error shows the branch name.
 - [ ] Browser preview iframe has no interactive script execution (sandboxed
       empty), by design.
-- [ ] CI macOS runner cancellation seen on run 28 needs a fresh green run to
-      confirm it was transient; current runs are the check.
+- [ ] CI macOS jobs on runs 28 and 35 stayed queued with no runner assigned,
+      then were cancelled by the queue timeout. This is a GitHub hosted macOS
+      runner availability issue; rerun on a day with macOS capacity to confirm
+      macOS `rust-test` and `terminal-test` pass.

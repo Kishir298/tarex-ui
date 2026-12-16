@@ -66,7 +66,7 @@ fn windows_relative(root: &Path, target: &Path) -> io::Result<std::path::PathBuf
         } else if let Some(rest) = raw.strip_prefix("//?/") {
             rest.to_string()
         } else {
-            raw.into_owned()
+            raw
         };
         raw.split('/')
             .filter(|part| !part.is_empty())
@@ -478,10 +478,10 @@ mod platform {
     use std::ffi::{c_void, OsStr, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::ptr;
-    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Foundation::{OBJECT_ATTRIBUTES, NtClose};
     use windows_sys::Wdk::Storage::FileSystem::{
         FileBasicInformation, FileDirectoryInformation, FileDispositionInformation,
-        FileRenameInformation, FileStandardInformation, NtClose, NtCreateFile,
+        FileRenameInformation, FileStandardInformation, NtCreateFile,
         NtQueryDirectoryFile, NtQueryInformationFile, NtSetInformationFile, FILE_BASIC_INFORMATION,
         FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_DISPOSITION_INFORMATION,
         FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,

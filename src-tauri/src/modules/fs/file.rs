@@ -56,34 +56,40 @@ fn mtime_millis(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// Identity of the file a metadata record describes. Used to confirm that an
-/// already-open handle still points at the path that passed authorization,
-/// closing the window where a symlink is swapped after validation.
+/// Identity of an open file handle. Used to confirm that an already-open
+/// handle still points at the path that passed authorization, closing the
+/// window where a symlink is swapped after validation.
 #[cfg(unix)]
-fn identity_token(meta: &fs::Metadata) -> (u64, u64) {
+fn identity_token(file: &fs::File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    (meta.dev(), meta.ino())
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
 }
 
 #[cfg(target_os = "windows")]
-fn identity_token(meta: &fs::Metadata) -> (u64, u64) {
-    use std::os::windows::fs::MetadataExt;
-    // Creation time, size and attributes are the stable fields std exposes on
-    // every supported Windows toolchain. Unix uses real device/inode ids.
-    (
-        meta.creation_time(),
-        meta.last_write_time() ^ meta.file_size().rotate_left(1),
-    )
+fn identity_token(file: &fs::File) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    Ok((info.dwVolumeSerialNumber as u64, index))
 }
 
 #[cfg(not(any(unix, target_os = "windows")))]
-fn identity_token(meta: &fs::Metadata) -> (u64, u64) {
+fn identity_token(file: &fs::File) -> io::Result<(u64, u64)> {
+    let meta = file.metadata()?;
     let modified = meta
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos() as u64);
-    (modified, meta.len())
+    Ok((modified, meta.len()))
 }
 
 /// Opens `target` and proves, after the handle exists, that the path still
@@ -99,10 +105,12 @@ fn open_verified_authorized(
         e.to_string()
     })?;
     let handle_meta = file.metadata().map_err(|e| e.to_string())?;
+    let handle_token = identity_token(&file).map_err(|e| e.to_string())?;
     let actual = fs::canonicalize(target).map_err(|e| e.to_string())?;
     ensure_authorized_path(registry, &actual)?;
-    let actual_meta = fs::metadata(&actual).map_err(|e| e.to_string())?;
-    if identity_token(&handle_meta) != identity_token(&actual_meta) {
+    let actual_file = fs::File::open(&actual).map_err(|e| e.to_string())?;
+    let actual_token = identity_token(&actual_file).map_err(|e| e.to_string())?;
+    if handle_token != actual_token {
         return Err("path changed while it was being opened".into());
     }
     Ok((file, handle_meta))
@@ -391,10 +399,16 @@ mod tests {
         let b = dir.path().join("b.txt");
         std::fs::write(&a, b"a").unwrap();
         std::fs::write(&b, b"b").unwrap();
-        let meta_a = std::fs::metadata(&a).unwrap();
-        let meta_b = std::fs::metadata(&b).unwrap();
-        assert_eq!(identity_token(&meta_a), identity_token(&meta_a));
-        assert_ne!(identity_token(&meta_a), identity_token(&meta_b));
+        let file_a = std::fs::File::open(&a).unwrap();
+        let file_b = std::fs::File::open(&b).unwrap();
+        assert_eq!(
+            identity_token(&file_a).unwrap(),
+            identity_token(&file_a).unwrap()
+        );
+        assert_ne!(
+            identity_token(&file_a).unwrap(),
+            identity_token(&file_b).unwrap()
+        );
     }
 
     #[test]

@@ -237,7 +237,7 @@ pub fn dev_codespace_status(
 #[tauri::command]
 pub async fn dev_codespace_open_window(
     app: AppHandle,
-    state: State<'_, DevCodespaceState>,
+    _state: State<'_, DevCodespaceState>,
     registry: State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     let root = codespace_root(&app)?;
@@ -333,7 +333,7 @@ pub async fn dev_codespace_deploy(
         audit::record("dev-codespace", "denied", "deploy declined");
         return Err("deploy was declined".into());
     }
-    let _guard = state.lock_environment()?;
+    let _guard = state.lock.lock().map_err(|error| error.to_string())?;
     let copied = deploy_codespace_to_source(&codespace, &source)?;
     audit::record(
         "dev-codespace",

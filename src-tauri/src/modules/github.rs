@@ -13,7 +13,10 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
 use crate::modules::audit;
-use crate::modules::dev_codespace::{now_millis, read_metadata, write_metadata, DevCodespaceState};
+use crate::modules::dev_codespace::{
+    cleanup_active_codespace, deploy_conflicts, now_millis, read_metadata, write_metadata,
+    DevCodespaceState,
+};
 use crate::modules::dev_workspace::canonical_source;
 use crate::modules::workspace::WorkspaceRegistry;
 
@@ -269,6 +272,7 @@ struct PrInput {
     description: String,
     token: String,
     branch: String,
+    baseline: std::collections::BTreeMap<String, u64>,
 }
 
 fn branch_exists(root: &std::path::Path, branch: &str) -> Result<bool, String> {
@@ -302,6 +306,13 @@ fn prepare_and_push(
     let inside = git_output(root, &["rev-parse", "--is-inside-work-tree"])?;
     if inside != "true" {
         return Err("the source checkout is not a git repository".into());
+    }
+    let conflicts = deploy_conflicts(&input.codespace_root, root, &input.baseline)?;
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "the source checkout has conflicting changes since the codespace started: {}. Resolve them in the Developer window before submitting a pull request.",
+            conflicts.join(", ")
+        ));
     }
     // Fail before changing branch when the tree has unrelated edits: the PR
     // must contain only the codespace changes.
@@ -427,7 +438,9 @@ pub async fn github_submit_pr(
             .await
             .map_err(|error| error.to_string())??
     };
-    let pending_branch = read_metadata(&app)
+    let metadata = read_metadata(&app);
+    let baseline = metadata.baseline.clone();
+    let pending_branch = metadata
         .pending_pr_branch
         .filter(|branch| !branch.is_empty());
     let branch = pending_branch
@@ -465,6 +478,7 @@ pub async fn github_submit_pr(
         description: description.clone(),
         token: token.clone(),
         branch: branch.clone(),
+        baseline,
     };
     let resumed_for_prepare = pending_branch.clone();
     let branch = tauri::async_runtime::spawn_blocking(move || {
@@ -523,13 +537,14 @@ pub async fn github_submit_pr(
         let mut metadata = read_metadata(&app_for_clear);
         if metadata.pending_pr_branch.as_deref() == Some(clear_branch.as_str()) {
             metadata.pending_pr_branch = None;
-            write_metadata(&app_for_clear, &metadata)?;
+            let _ = write_metadata(&app_for_clear, &metadata);
         }
+        let _ = cleanup_active_codespace(&app_for_clear);
         Ok::<(), String>(())
     })
     .await
     {
-        log::warn!("could not clear pending pull request branch: {error}");
+        log::warn!("could not clean up the codespace after the pull request: {error}");
     }
     let number = body
         .get("number")

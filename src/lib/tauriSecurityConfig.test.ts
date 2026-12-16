@@ -107,6 +107,7 @@ describe("Tauri capabilities", () => {
     expect(developer?.windows).toEqual(["dev-codespace"]);
     expect(developer?.permissions).toEqual([
       "core:window:allow-show",
+      "core:window:allow-close",
       "core:event:allow-listen",
       "core:event:allow-unlisten",
       "opener:default",

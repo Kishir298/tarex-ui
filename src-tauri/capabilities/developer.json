@@ -5,6 +5,7 @@
   "windows": ["dev-codespace"],
   "permissions": [
     "core:window:allow-show",
+    "core:window:allow-close",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "opener:default"

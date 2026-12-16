@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CodeWorkspace } from "./CodeWorkspace";
 import {
@@ -23,6 +24,9 @@ type DevStatus = {
   exists: boolean;
   windowOpen: boolean;
   generatedFiles: number;
+  changedFiles: number;
+  hasUndeployedChanges: boolean;
+  preserved: string[];
 };
 
 type DirEntry = {
@@ -153,6 +157,9 @@ export function DeveloperWorkbench() {
   const [prBase, setPrBase] = useState("main");
   const [prToken, setPrToken] = useState("");
   const [prUrl, setPrUrl] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [closePrompt, setClosePrompt] = useState<"close" | "delete" | null>(null);
+  const forceCloseRef = useRef(false);
 
   const designPath = status ? joinPath(status.root, DESIGN_FILE) : null;
   const design = history.present;
@@ -366,19 +373,36 @@ export function DeveloperWorkbench() {
     }
   }, [prToken]);
 
-  const deploy = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
+  const loadConflicts = useCallback(async () => {
     try {
-      const count = await invoke<number>("dev_codespace_deploy");
-      setMessage(`Deployed ${count} files to the Tarex source checkout.`);
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
+      const list = await invoke<string[]>("dev_codespace_conflicts");
+      setConflicts(list);
+    } catch {
+      setConflicts([]);
     }
   }, []);
+
+  const deploy = useCallback(
+    async (resolution?: "keep_source" | "take_codespace") => {
+      setBusy(true);
+      setError(null);
+      setMessage(null);
+      try {
+        const count = await invoke<number>("dev_codespace_deploy", {
+          resolution: resolution ?? null,
+        });
+        setConflicts([]);
+        setMessage(`Deployed ${count} files to the Tarex source checkout.`);
+        await loadStatus();
+      } catch (cause) {
+        setError(String(cause));
+        await loadConflicts();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadConflicts, loadStatus],
+  );
 
   const submitPr = useCallback(async () => {
     if (!status?.source) {
@@ -402,22 +426,92 @@ export function DeveloperWorkbench() {
       );
       setPrUrl(result.htmlUrl);
       setMessage(`Pull request #${result.number} opened from ${result.branch}.`);
+      await loadStatus();
     } catch (cause) {
       setError(String(cause));
     } finally {
       setBusy(false);
     }
-  }, [prBase, prDescription, prTitle, prToken, status?.source]);
+  }, [loadStatus, prBase, prDescription, prTitle, prToken, status?.source]);
 
   const closeEnvironment = useCallback(async () => {
     try {
       await invoke("dev_codespace_close");
+      setClosePrompt(null);
       await loadStatus();
       setMessage("Development codespace deleted.");
     } catch (cause) {
       setError(String(cause));
     }
   }, [loadStatus]);
+
+  const preserveEnvironment = useCallback(async () => {
+    try {
+      const path = await invoke<string>("dev_codespace_preserve");
+      setMessage(`Preserved development environment at ${path}.`);
+      await loadStatus();
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }, [loadStatus]);
+
+  const restorePreserved = useCallback(
+    async (path: string) => {
+      setBusy(true);
+      setError(null);
+      try {
+        await invoke("dev_codespace_restore_preserved", { path });
+        await loadStatus();
+        setMessage("Restored the preserved development environment.");
+      } catch (cause) {
+        setError(String(cause));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadStatus],
+  );
+
+  const deletePreserved = useCallback(
+    async (path: string) => {
+      try {
+        await invoke("dev_codespace_delete_preserved", { path });
+        await loadStatus();
+      } catch (cause) {
+        setError(String(cause));
+      }
+    },
+    [loadStatus],
+  );
+
+  const closeWindow = useCallback(() => {
+    forceCloseRef.current = true;
+    void getCurrentWindow().close();
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void getCurrentWindow()
+      .onCloseRequested((event) => {
+        if (forceCloseRef.current) return;
+        event.preventDefault();
+        if (status?.exists && status.hasUndeployedChanges) {
+          setClosePrompt("close");
+        } else {
+          forceCloseRef.current = true;
+          void getCurrentWindow().close();
+        }
+      })
+      .then((off) => {
+        if (disposed) off();
+        else unlisten = off;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [status?.exists, status?.hasUndeployedChanges]);
 
   const commit = useCallback((next: DesignDocument) => {
     setHistory((current) => commitHistory(current, next));
@@ -441,7 +535,10 @@ export function DeveloperWorkbench() {
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void deploy()}>
             Deploy to app
           </Button>
-          <Button size="sm" variant="destructive" disabled={busy} onClick={() => void closeEnvironment()}>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void preserveEnvironment()}>
+            Preserve and close
+          </Button>
+          <Button size="sm" variant="destructive" disabled={busy} onClick={() => setClosePrompt("delete")}>
             Delete environment
           </Button>
         </div>
@@ -450,6 +547,29 @@ export function DeveloperWorkbench() {
       {error ? (
         <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
           {error}
+        </div>
+      ) : null}
+      {conflicts.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+          <span>
+            Source checkout conflicts: {conflicts.join(", ")}. Choose which side wins before deploy.
+          </span>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void deploy("keep_source")}
+          >
+            Keep source files
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void deploy("take_codespace")}
+          >
+            Take codespace files
+          </Button>
         </div>
       ) : null}
       {message ? (
@@ -476,6 +596,35 @@ export function DeveloperWorkbench() {
           <Button disabled={busy} onClick={() => void startEnvironment()}>
             {busy ? "Starting..." : "Start development environment"}
           </Button>
+          {status && status.preserved.length > 0 ? (
+            <div className="w-full max-w-md text-left">
+              <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                Preserved environments
+              </div>
+              {status.preserved.map((path) => (
+                <div key={path} className="flex items-center gap-2 py-1 text-[10px] text-muted-foreground">
+                  <span className="min-w-0 flex-1 truncate font-mono" title={path}>
+                    {path}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void restorePreserved(path)}
+                  >
+                    Restore
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void deletePreserved(path)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
@@ -494,6 +643,37 @@ export function DeveloperWorkbench() {
                 onOpenFile={(path) => void openFile(path)}
               />
             ))}
+            {status.preserved.length > 0 ? (
+              <div className="mt-3 border-t border-border/60 pt-2">
+                <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Preserved
+                </div>
+                {status.preserved.map((path) => (
+                  <div key={path} className="mb-1">
+                    <div className="truncate font-mono text-[10px] text-muted-foreground" title={path}>
+                      {path.split(/[\\/]/).slice(-1)[0]}
+                    </div>
+                    <div className="mt-0.5 flex gap-1">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy || status.exists}
+                        onClick={() => void restorePreserved(path)}
+                      >
+                        Restore
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void deletePreserved(path)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </aside>
 
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
@@ -621,6 +801,78 @@ export function DeveloperWorkbench() {
           </div>
         </div>
       )}
+
+      {closePrompt ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-lg border border-border/70 bg-card p-4 text-[12px] text-foreground">
+            {closePrompt === "close" ? (
+              <>
+                <div className="mb-2 font-semibold">Uncommitted development changes</div>
+                <p className="mb-3 text-muted-foreground">
+                  This environment has changes that are not deployed. Keep it for recovery, preserve it as a separate local copy, or discard it.
+                </p>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => setClosePrompt(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setClosePrompt(null);
+                      closeWindow();
+                    }}
+                  >
+                    Keep and close
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setClosePrompt(null);
+                      void preserveEnvironment().then(closeWindow);
+                    }}
+                  >
+                    Preserve and close
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      setClosePrompt(null);
+                      void closeEnvironment().then(closeWindow);
+                    }}
+                  >
+                    Discard and delete
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mb-2 font-semibold">Delete development environment?</div>
+                <p className="mb-3 text-muted-foreground">
+                  This deletes the active codespace. Preserved copies are not changed.
+                </p>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => setClosePrompt(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      setClosePrompt(null);
+                      void closeEnvironment();
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

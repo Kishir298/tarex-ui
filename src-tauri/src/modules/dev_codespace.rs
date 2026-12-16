@@ -47,7 +47,7 @@ fn skipped(name: &str) -> bool {
         || name == "dev-release-out"
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DevCodespaceStatus {
     pub root: String,
@@ -57,11 +57,16 @@ pub struct DevCodespaceStatus {
     pub generated_files: usize,
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct CodespaceMetadata {
-    source: String,
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub(crate) struct CodespaceMetadata {
+    pub(crate) source: String,
     #[serde(default)]
-    generated_files: usize,
+    pub(crate) generated_files: usize,
+    /// Branch that was pushed but still needs a pull request after an API
+    /// failure. Retrying submission resumes this branch instead of creating a
+    /// new one.
+    #[serde(default)]
+    pub(crate) pending_pr_branch: Option<String>,
 }
 
 #[derive(Default)]
@@ -87,7 +92,7 @@ fn metadata_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dev_root(app)?.join(METADATA_FILE))
 }
 
-fn read_metadata(app: &AppHandle) -> CodespaceMetadata {
+pub(crate) fn read_metadata(app: &AppHandle) -> CodespaceMetadata {
     let Ok(path) = metadata_path(app) else {
         return CodespaceMetadata::default();
     };
@@ -97,7 +102,7 @@ fn read_metadata(app: &AppHandle) -> CodespaceMetadata {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-fn write_metadata(app: &AppHandle, metadata: &CodespaceMetadata) -> Result<(), String> {
+pub(crate) fn write_metadata(app: &AppHandle, metadata: &CodespaceMetadata) -> Result<(), String> {
     let path = metadata_path(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -205,6 +210,7 @@ pub async fn dev_codespace_start(
         &CodespaceMetadata {
             source: source.to_string_lossy().into_owned(),
             generated_files: copied,
+            pending_pr_branch: None,
         },
     )?;
     // The codespace lives outside any workspace root, so authorize it
@@ -415,11 +421,21 @@ mod tests {
         let metadata = CodespaceMetadata {
             source: "/repo".into(),
             generated_files: 12,
+            pending_pr_branch: Some("tarex-dev/fix-1".into()),
         };
         fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
         let loaded: CodespaceMetadata = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(loaded.source, "/repo");
         assert_eq!(loaded.generated_files, 12);
+        assert_eq!(loaded.pending_pr_branch.as_deref(), Some("tarex-dev/fix-1"));
+    }
+
+    #[test]
+    fn old_metadata_without_pending_branch_still_loads() {
+        let loaded: CodespaceMetadata =
+            serde_json::from_str(r#"{"source":"/repo","generated_files":2}"#).unwrap();
+        assert_eq!(loaded.source, "/repo");
+        assert!(loaded.pending_pr_branch.is_none());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
 use crate::modules::audit;
-use crate::modules::dev_codespace::{now_millis, DevCodespaceState};
+use crate::modules::dev_codespace::{now_millis, read_metadata, write_metadata, DevCodespaceState};
 use crate::modules::dev_workspace::canonical_source;
 use crate::modules::workspace::WorkspaceRegistry;
 
@@ -271,7 +271,33 @@ struct PrInput {
     branch: String,
 }
 
-fn prepare_and_push(input: &PrInput) -> Result<(), String> {
+fn branch_exists(root: &std::path::Path, branch: &str) -> Result<bool, String> {
+    let status = git_command(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .status()
+    .map_err(|error| error.to_string())?;
+    Ok(status.success())
+}
+
+fn current_branch(root: &std::path::Path) -> Result<String, String> {
+    git_output(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
+/// Prepares the source checkout, commits the codespace changes and pushes the
+/// branch. When `resumed_branch` is set, the existing branch from a failed
+/// pull request attempt is reused instead of creating a new branch.
+fn prepare_and_push(
+    input: &PrInput,
+    resumed_branch: Option<&str>,
+    on_branch: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
     let root = &input.repo_root;
     let inside = git_output(root, &["rev-parse", "--is-inside-work-tree"])?;
     if inside != "true" {
@@ -286,41 +312,64 @@ fn prepare_and_push(input: &PrInput) -> Result<(), String> {
                 .into(),
         );
     }
-    git_output(root, &["checkout", "-b", &input.branch])?;
+    let branch = match resumed_branch {
+        Some(branch) => {
+            if !branch_exists(root, branch)? {
+                return Err(format!(
+                    "the previous pull request branch {branch} no longer exists in the source checkout"
+                ));
+            }
+            if current_branch(root)? != branch {
+                git_output(root, &["checkout", branch])?;
+            }
+            branch.to_string()
+        }
+        None => {
+            git_output(root, &["checkout", "-b", &input.branch])?;
+            input.branch.clone()
+        }
+    };
     if let Err(error) =
         crate::modules::dev_codespace::deploy_codespace_to_source(&input.codespace_root, root)
     {
-        let _ = git_output(root, &["checkout", "-"]);
+        if resumed_branch.is_none() {
+            let _ = git_output(root, &["checkout", "-"]);
+            let _ = git_output(root, &["branch", "-D", &branch]);
+        }
         return Err(error);
     }
     git_output(root, &["add", "-A"])?;
     let staged = git_command(root, &["diff", "--cached", "--quiet"])
         .status()
         .map_err(|error| error.to_string())?;
-    if staged.success() {
+    let has_changes = !staged.success();
+    if !has_changes && resumed_branch.is_none() {
         let _ = git_output(root, &["checkout", "-"]);
-        let _ = git_output(root, &["branch", "-D", &input.branch]);
+        let _ = git_output(root, &["branch", "-D", &branch]);
         return Err("the codespace has no changes compared with the source checkout".into());
     }
-    let mut commit_args = vec!["commit", "-m", input.title.as_str()];
-    if !input.description.trim().is_empty() {
-        commit_args.push("-m");
-        commit_args.push(input.description.as_str());
-    }
-    if let Err(error) = git_output(root, &commit_args) {
-        return Err(format!("could not commit the changes: {error}"));
+    on_branch(&branch)?;
+    if has_changes {
+        let mut commit_args = vec!["commit", "-m", input.title.as_str()];
+        if !input.description.trim().is_empty() {
+            commit_args.push("-m");
+            commit_args.push(input.description.as_str());
+        }
+        if let Err(error) = git_output(root, &commit_args) {
+            return Err(format!("could not commit the changes: {error}"));
+        }
     }
     let env = git_push_env(&input.token);
-    let mut push = git_command(root, &["push", "--set-upstream", "origin", &input.branch]);
+    let mut push = git_command(root, &["push", "--set-upstream", "origin", &branch]);
     for (key, value) in env {
         push.env(key, value);
     }
     let output = push.output().map_err(|error| error.to_string())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("could not push branch {}: {stderr}", input.branch));
+        return Err(format!("could not push branch {branch}: {stderr}"));
     }
-    Ok(())
+    Ok(branch)
 }
 
 /// Deploy the codespace changes onto a new branch, push it, and open a pull
@@ -378,12 +427,22 @@ pub async fn github_submit_pr(
             .await
             .map_err(|error| error.to_string())??
     };
-    let branch = format!("tarex-dev/{}-{}", slugify(&title), now_millis());
+    let pending_branch = read_metadata(&app)
+        .pending_pr_branch
+        .filter(|branch| !branch.is_empty());
+    let branch = pending_branch
+        .clone()
+        .unwrap_or_else(|| format!("tarex-dev/{}-{}", slugify(&title), now_millis()));
+    let resume_note = if pending_branch.is_some() {
+        "A previous pull request attempt failed after this branch was pushed. This retry reuses that branch."
+    } else {
+        "This commits the codespace changes to the source checkout, pushes the branch to origin, and creates the pull request."
+    };
 
     let answer = app
         .dialog()
         .message(format!(
-            "Open a pull request in {}/{}?\n\nBranch:\n{branch}\n\nTitle:\n{title}\n\nThis commits the codespace changes to the source checkout, pushes the branch to origin, and creates the pull request.",
+            "Open a pull request in {}/{}?\n\nBranch:\n{branch}\n\nTitle:\n{title}\n\n{resume_note}",
             repo.owner, repo.name
         ))
         .title("Submit pull request")
@@ -398,6 +457,7 @@ pub async fn github_submit_pr(
         return Err("pull request submission was declined".into());
     }
     let lock = state.lock_handle();
+    let app_for_prepare = app.clone();
     let input = PrInput {
         repo_root: source,
         codespace_root: codespace,
@@ -406,9 +466,14 @@ pub async fn github_submit_pr(
         token: token.clone(),
         branch: branch.clone(),
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    let resumed_for_prepare = pending_branch.clone();
+    let branch = tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock.lock().map_err(|error| error.to_string())?;
-        prepare_and_push(&input)
+        prepare_and_push(&input, resumed_for_prepare.as_deref(), |branch| {
+            let mut metadata = read_metadata(&app_for_prepare);
+            metadata.pending_pr_branch = Some(branch.to_string());
+            write_metadata(&app_for_prepare, &metadata)
+        })
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -433,7 +498,11 @@ pub async fn github_submit_pr(
         .body(payload)
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            format!(
+                "branch {branch} was pushed, but the pull request request failed: {error}. Press Submit pull request again to resume this branch."
+            )
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     let body: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -443,8 +512,24 @@ pub async fn github_submit_pr(
             .and_then(|value| value.as_str())
             .unwrap_or("GitHub rejected the pull request");
         return Err(format!(
-            "branch {branch} was pushed, but the pull request failed: {message}"
+            "branch {branch} was pushed, but the pull request failed: {message}. Press Submit pull request again to resume this branch."
         ));
+    }
+    let clear_branch = branch.clone();
+    let app_for_clear = app.clone();
+    let clear_lock = state.lock_handle();
+    if let Err(error) = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = clear_lock.lock().map_err(|error| error.to_string())?;
+        let mut metadata = read_metadata(&app_for_clear);
+        if metadata.pending_pr_branch.as_deref() == Some(clear_branch.as_str()) {
+            metadata.pending_pr_branch = None;
+            write_metadata(&app_for_clear, &metadata)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    {
+        log::warn!("could not clear pending pull request branch: {error}");
     }
     let number = body
         .get("number")

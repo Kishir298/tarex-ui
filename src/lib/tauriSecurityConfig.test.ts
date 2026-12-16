@@ -95,9 +95,27 @@ describe("Tauri capabilities", () => {
     }
   });
 
-  it("keeps the main capability on the app windows and the developer window", () => {
+  it("keeps the main capability on the app windows only", () => {
     const main = capabilities.find((c) => c.identifier === "default");
     expect(main).toBeDefined();
-    expect(main?.windows).toEqual(["main", "settings", "dev-codespace"]);
+    expect(main?.windows).toEqual(["main", "settings"]);
+  });
+
+  it("gives the developer window a narrow read and show capability", () => {
+    const developer = capabilities.find((c) => c.identifier === "developer");
+    expect(developer).toBeDefined();
+    expect(developer?.windows).toEqual(["dev-codespace"]);
+    expect(developer?.permissions).toEqual([
+      "core:window:allow-show",
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      "opener:default",
+    ]);
+    for (const permission of developer?.permissions ?? []) {
+      expect(permission.startsWith("updater:")).toBe(false);
+      expect(permission.startsWith("autostart:")).toBe(false);
+      expect(permission.startsWith("clipboard-manager:")).toBe(false);
+      expect(permission.startsWith("core:window:allow-destroy")).toBe(false);
+    }
   });
 });

@@ -620,9 +620,10 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
 
 ## macOS/Linux release fixes and Rust AI permission engine (2026-12-17)
 
-- [x] Pinned macOS jobs to `macos-15` (arm64) and `macos-15-intel` (x64); fixed
-      cancelled macOS runner allocation with a non-cancelling release
-      concurrency group.
+- [x] Tried pinned macOS labels: `macos-15-intel` builds, but `macos-15`
+      (arm64) has no runner for this repo and is cancelled after 15 minutes.
+      Restored `macos-latest` (resolves to `macos-26-arm64`, as in successful
+      run 47746644711) with a non-cancelling release concurrency group.
 - [x] Fixed macOS `mode_t` compilation errors in `modules/fs/relative.rs`
       (`mkdirat`/`openat` mode arguments).
 - [x] Added assembled release asset audit (`scripts/release.mjs` `verify`

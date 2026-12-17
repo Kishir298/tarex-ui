@@ -633,6 +633,38 @@ export const MODELS = [
 ] as const satisfies readonly ModelInfo[];
 
 export type ModelId = (typeof MODELS)[number]["id"];
+export type OllamaModelId = `ollama-model:${string}`;
+
+const OLLAMA_MODEL_ID_PREFIX = "ollama-model:";
+
+export function ollamaModelId(modelName: string): OllamaModelId {
+  return `${OLLAMA_MODEL_ID_PREFIX}${encodeURIComponent(modelName)}`;
+}
+
+export function ollamaModelName(modelId: string): string | null {
+  if (!modelId.startsWith(OLLAMA_MODEL_ID_PREFIX)) return null;
+  try {
+    const name = decodeURIComponent(modelId.slice(OLLAMA_MODEL_ID_PREFIX.length));
+    return name.trim() ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isOllamaModelId(modelId: string): modelId is OllamaModelId {
+  return ollamaModelName(modelId) !== null;
+}
+
+export function ollamaModelInfo(modelName: string): ModelInfo {
+  return {
+    id: ollamaModelId(modelName),
+    provider: "ollama",
+    label: modelName,
+    hint: "Ollama",
+    description: `Local model served by Ollama: ${modelName}`,
+    capabilities: { intelligence: 3, speed: 3, cost: 5 },
+  };
+}
 
 export function getCompatModelInfo(
   modelId: string,
@@ -658,12 +690,16 @@ export function resolveModel(
   endpoints: readonly CustomEndpoint[] = [],
 ): ModelInfo {
   if (isCompatModelId(modelId)) return getCompatModelInfo(modelId, endpoints);
+  const ollamaName = ollamaModelName(modelId);
+  if (ollamaName) return ollamaModelInfo(ollamaName);
   const m = MODELS.find((x) => x.id === modelId);
   if (!m) throw new Error(`Unknown model: ${modelId}`);
   return m;
 }
 
-export function getModel(id: ModelId): ModelInfo {
+export function getModel(id: ModelId | OllamaModelId): ModelInfo {
+  const ollamaName = ollamaModelName(id);
+  if (ollamaName) return ollamaModelInfo(ollamaName);
   const m = MODELS.find((x) => x.id === id);
   if (!m) throw new Error(`Unknown model: ${id}`);
   return m;

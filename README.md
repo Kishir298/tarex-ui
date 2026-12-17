@@ -169,7 +169,10 @@ which image-aware TUIs such as OpenCode recognize as attachments.
 
 Open **CONFIG → Models**, add an **OpenAI Compatible** custom endpoint, and enter
 its base URL, model ID, and API key if needed. Local endpoints can be keyless.
-Existing provider keys remain available for compatible features such as voice.
+Ollama is detected automatically at its local server address; Tarex lists all
+downloaded models in CONFIG and the AI model picker, with a refresh control in
+CONFIG. Existing provider keys remain available for compatible features such
+as voice.
 
 When an existing Tarex profile is found, Tarex UI uses its settings, custom
 endpoints, chats, agents, snippets, todos, custom themes, and spaces directly.

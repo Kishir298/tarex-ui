@@ -6,10 +6,12 @@ import {
   endpointModelId,
   endpointModels,
 } from "@/modules/ai/lib/endpointModels";
+import { useOllamaModels } from "@/modules/ai/lib/ollamaModels";
 import {
   DEFAULT_MODEL_ID,
   getModel,
   isCompatModelId,
+  isOllamaModelId,
   isKnownModelId,
   PROVIDERS,
   providerNeedsKey,
@@ -30,6 +32,7 @@ type LocalPrefs = {
   lmstudioModelId: string;
   mlxModelId: string;
   ollamaModelId: string;
+  ollamaConnected: boolean;
   openaiCompatibleBaseURL: string;
   openaiCompatibleModelId: string;
   openrouterModelId: string;
@@ -50,7 +53,7 @@ function isProviderConfigured(
     case "mlx":
       return !!local.mlxModelId.trim();
     case "ollama":
-      return !!local.ollamaModelId.trim();
+      return local.ollamaConnected || !!local.ollamaModelId.trim();
     case "openai-compatible":
       return (
         !!local.openaiCompatibleBaseURL.trim() &&
@@ -70,6 +73,7 @@ function isModelUsable(
   if (isCompatModelId(modelId)) {
     return endpointModels(endpoints).some((m) => m.id === modelId);
   }
+  if (isOllamaModelId(modelId)) return local.ollamaConnected;
   if (!isKnownModelId(modelId)) return false;
   return isProviderConfigured(getModel(modelId).provider, keys, local);
 }
@@ -136,6 +140,8 @@ export function useAiBootstrap(): {
   const lmstudioModelId = usePreferencesStore((s) => s.lmstudioModelId);
   const mlxModelId = usePreferencesStore((s) => s.mlxModelId);
   const ollamaModelId = usePreferencesStore((s) => s.ollamaModelId);
+  const ollamaBaseURL = usePreferencesStore((s) => s.ollamaBaseURL);
+  const ollama = useOllamaModels(ollamaBaseURL);
   const openaiCompatibleBaseURL = usePreferencesStore(
     (s) => s.openaiCompatibleBaseURL,
   );
@@ -178,6 +184,7 @@ export function useAiBootstrap(): {
       lmstudioModelId,
       mlxModelId,
       ollamaModelId,
+      ollamaConnected: ollama.connected,
       openaiCompatibleBaseURL,
       openaiCompatibleModelId,
       openrouterModelId,
@@ -191,6 +198,7 @@ export function useAiBootstrap(): {
     lmstudioModelId,
     mlxModelId,
     ollamaModelId,
+    ollama.connected,
     openaiCompatibleBaseURL,
     openaiCompatibleModelId,
     openrouterModelId,
@@ -210,6 +218,7 @@ export function useAiBootstrap(): {
       lmstudioModelId: prefs.lmstudioModelId,
       mlxModelId: prefs.mlxModelId,
       ollamaModelId: prefs.ollamaModelId,
+      ollamaConnected: ollama.connected,
       openaiCompatibleBaseURL: prefs.openaiCompatibleBaseURL,
       openaiCompatibleModelId: prefs.openaiCompatibleModelId,
       openrouterModelId: prefs.openrouterModelId,
@@ -227,6 +236,7 @@ export function useAiBootstrap(): {
     providerKeysLoaded,
     prefDefaultModel,
     customEndpoints,
+    ollama.connected,
     setSelectedModelId,
   ]);
 

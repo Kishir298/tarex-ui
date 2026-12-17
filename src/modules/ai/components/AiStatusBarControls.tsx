@@ -46,6 +46,8 @@ import {
   DEFAULT_MODEL_ID,
   isCompatModelId,
   MODELS,
+  ollamaModelId as makeOllamaModelId,
+  ollamaModelInfo,
   providerNeedsKey,
   PROVIDERS,
   resolveModel,
@@ -61,6 +63,7 @@ import {
   endpointModelId,
   endpointModels,
 } from "@/modules/ai/lib/endpointModels";
+import { useOllamaModels } from "@/modules/ai/lib/ollamaModels";
 
 const PROVIDER_ICON = {
   openai: ChatGptIcon,
@@ -195,6 +198,9 @@ function ModelDropdown() {
   const favoriteIds = usePreferencesStore((s) => s.favoriteModelIds);
   const recentIds = usePreferencesStore((s) => s.recentModelIds);
   const customEndpoints = usePreferencesStore((s) => s.customEndpoints);
+  const ollamaBaseURL = usePreferencesStore((s) => s.ollamaBaseURL);
+  const savedOllamaModelId = usePreferencesStore((s) => s.ollamaModelId);
+  const ollama = useOllamaModels(ollamaBaseURL);
   const [search, setSearch] = useState("");
   const [activeProvider, setActiveProvider] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("all");
@@ -204,6 +210,10 @@ function ModelDropdown() {
     () => endpointModels(customEndpoints),
     [customEndpoints],
   );
+  const ollamaModelInfos = useMemo(
+    () => ollama.models.map((model) => ollamaModelInfo(model.name)),
+    [ollama.models],
+  );
 
   // Built-in catalog alongside the configured custom endpoints. The legacy
   // single-endpoint sentinel (`openai-compatible-custom`) is unconfigurable
@@ -211,13 +221,17 @@ function ModelDropdown() {
   const allModels = useMemo(() => {
     const seen = new Set<string>();
     const out: ModelInfo[] = [];
-    for (const m of [...MODELS, ...epModelInfos]) {
+    for (const m of [
+      ...MODELS.filter((model) => model.id !== "ollama-local"),
+      ...epModelInfos,
+      ...ollamaModelInfos,
+    ]) {
       if (m.id === "openai-compatible-custom" || seen.has(m.id)) continue;
       seen.add(m.id);
       out.push(m);
     }
     return out;
-  }, [epModelInfos]);
+  }, [epModelInfos, ollamaModelInfos]);
 
   // Resolve the live selection: a stale custom-endpoint id falls back to
   // another endpoint (or the default model) instead of crashing the label.
@@ -225,10 +239,14 @@ function ModelDropdown() {
     if (isCompatModelId(selected)) {
       return endpointModelId(selected, customEndpoints) || DEFAULT_MODEL_ID;
     }
-    return allModels.some((m) => m.id === selected)
-      ? selected
+    const candidate =
+      selected === "ollama-local" && savedOllamaModelId
+        ? makeOllamaModelId(savedOllamaModelId)
+        : selected;
+    return allModels.some((m) => m.id === candidate)
+      ? candidate
       : DEFAULT_MODEL_ID;
-  }, [selected, customEndpoints, allModels]);
+  }, [selected, savedOllamaModelId, customEndpoints, allModels]);
   const current = useMemo(
     () =>
       (() => {

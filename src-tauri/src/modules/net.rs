@@ -346,6 +346,87 @@ pub async fn lm_ping(base_url: String, app: AppHandle) -> Result<u16, String> {
         .map(|r| r.status().as_u16())
         .map_err(|e| e.to_string())
 }
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaModel {
+    pub name: String,
+    pub size: u64,
+}
+
+/// List the models downloaded by a local Ollama server. The default loopback
+/// port is detected without a private-host prompt. Other private hosts still
+/// require the usual native confirmation.
+#[tauri::command]
+pub async fn ollama_list_models(
+    base_url: Option<String>,
+    app: AppHandle,
+) -> Result<Vec<OllamaModel>, String> {
+    let trimmed = base_url
+        .as_deref()
+        .unwrap_or("http://localhost:11434/v1")
+        .trim()
+        .trim_end_matches('/');
+    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    if root.is_empty() {
+        return Err("empty base url".into());
+    }
+    let tags_url = format!("{root}/api/tags");
+    let parsed = validate_url(&tags_url, true)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "missing host".to_string())?
+        .to_string();
+    let (worst, ips) = resolve_and_classify(&host).await?;
+    let safe_ips = if matches!(worst, IpKind::Loopback) {
+        ips.into_iter()
+            .filter(|ip| ip_kind(*ip) == IpKind::Loopback)
+            .collect::<Vec<_>>()
+    } else {
+        approved_safe_ips(&app, &host, true).await?
+    };
+    if safe_ips.is_empty() {
+        return Err(format!("host {host}: no safe IPs"));
+    }
+    let addrs: Vec<SocketAddr> = safe_ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(800))
+        .timeout(Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(&host, &addrs)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client.get(parsed).send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Ollama returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let body_text = response.text().await.map_err(|e| e.to_string())?;
+    let body: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| e.to_string())?;
+    let mut models: Vec<OllamaModel> = body
+        .get("models")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_string();
+            if name.trim().is_empty() {
+                return None;
+            }
+            let size = item
+                .get("size")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            Some(OllamaModel { name, size })
+        })
+        .collect();
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    models.dedup_by(|a, b| a.name == b.name);
+    models.truncate(500);
+    Ok(models)
+}
+
 // AI HTTP proxy — bypasses webview CORS / Mixed-Content / PNA so local-network
 // model servers (LM Studio, Ollama, vLLM) work in the production bundle.
 

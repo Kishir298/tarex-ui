@@ -501,6 +501,7 @@ pub fn run() {
             secrets::secrets_get_all,
             secrets::legacy_import_credentials,
             net::lm_ping,
+            net::ollama_list_models,
             net::ai_http_request,
             net::ai_http_stream,
             history::history_suggest,

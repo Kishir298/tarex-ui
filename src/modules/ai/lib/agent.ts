@@ -17,6 +17,7 @@ import {
   modelKeepsReasoning,
   OLLAMA_DEFAULT_BASE_URL,
   providerNeedsKey,
+  ollamaModelName,
   resolveModel,
   selectSystemPrompt,
   type CustomEndpoint,
@@ -271,6 +272,8 @@ export function buildConfiguredLanguageModel(
       );
     }
     resolvedId = local.mlxModelId.trim();
+  } else if (ollamaModelName(m.id)) {
+    resolvedId = ollamaModelName(m.id)!;
   } else if (m.id === "ollama-local") {
     if (!local.ollamaModelId?.trim()) {
       throw new Error(

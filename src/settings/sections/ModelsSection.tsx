@@ -47,6 +47,7 @@ import {
   endpointModelId,
   endpointModels,
 } from "@/modules/ai/lib/endpointModels";
+import { useOllamaModels, type OllamaModel } from "@/modules/ai/lib/ollamaModels";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   type AutocompleteTrigger,
@@ -157,6 +158,7 @@ export function ModelsSection() {
   const mlxModelId = usePreferencesStore((s) => s.mlxModelId);
   const ollamaBaseURL = usePreferencesStore((s) => s.ollamaBaseURL);
   const ollamaModelId = usePreferencesStore((s) => s.ollamaModelId);
+  const ollama = useOllamaModels(ollamaBaseURL);
   const compatBaseURL = usePreferencesStore((s) => s.openaiCompatibleBaseURL);
   const compatModelId = usePreferencesStore((s) => s.openaiCompatibleModelId);
   const compatContextLimit = usePreferencesStore(
@@ -297,6 +299,7 @@ export function ModelsSection() {
 
   const isConfigured = (id: ProviderId): boolean => {
     if (id === "openrouter") return !!keys?.[id] && !!openrouterModelId.trim();
+    if (id === "ollama") return ollama.connected;
     if (!isLocalProvider(id)) return !!keys?.[id];
     const cfg = localConfig(id);
     if (!cfg) return false;
@@ -403,6 +406,9 @@ export function ModelsSection() {
                   configured={configuredIds.has(p.id)}
                   config={localConfig(p.id)!}
                   meta={LOCAL_META[p.id]!}
+                  ollamaModels={p.id === "ollama" ? ollama.models : undefined}
+                  ollamaLoading={p.id === "ollama" ? ollama.loading : undefined}
+                  onRefreshOllama={p.id === "ollama" ? ollama.refresh : undefined}
                   onSaveKey={(v) => onSaveKey(p.id, v)}
                   onClearKey={() => onClearKey(p.id)}
                   onRemove={() => removeProvider(p.id)}
@@ -789,6 +795,9 @@ function LocalProviderCard({
   config,
   meta,
   compatKey,
+  ollamaModels,
+  ollamaLoading,
+  onRefreshOllama,
   onSaveKey,
   onClearKey,
   onRemove,
@@ -798,6 +807,9 @@ function LocalProviderCard({
   config: LocalConfig;
   meta: LocalMeta;
   compatKey?: string | null;
+  ollamaModels?: OllamaModel[];
+  ollamaLoading?: boolean;
+  onRefreshOllama?: (force?: boolean) => Promise<void>;
   onSaveKey: (v: string) => Promise<void>;
   onClearKey: () => Promise<void>;
   onRemove: () => void;
@@ -909,19 +921,58 @@ function LocalProviderCard({
           </FieldRow>
         )}
 
-        <FieldRow label="Model ID">
-          <Input
-            value={modelDraft}
-            onChange={(e) => setModelDraft(e.target.value)}
-            onBlur={() => {
-              const v = modelDraft.trim();
-              if (v !== modelId) void setModelId(v);
-            }}
-            placeholder={meta.modelPlaceholder}
-            spellCheck={false}
-            className="h-8 font-mono text-[11.5px]"
-          />
-        </FieldRow>
+        {provider.id === "ollama" ? (
+          <FieldRow label="Models">
+            <div className="flex flex-1 gap-1.5">
+              <Select
+                value={modelId || undefined}
+                onValueChange={(value) => void setModelId(value)}
+              >
+                <SelectTrigger className="h-8 flex-1 font-mono text-[11.5px]">
+                  <SelectValue
+                    placeholder={
+                      ollamaLoading
+                        ? "Detecting Ollama models…"
+                        : ollamaModels?.length
+                          ? "Choose a model"
+                          : "No downloaded models found"
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {ollamaModels?.map((model) => (
+                    <SelectItem key={model.name} value={model.name}>
+                      {model.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void onRefreshOllama?.(true)}
+                disabled={ollamaLoading}
+                className="h-8 px-3 text-[11px]"
+              >
+                Refresh
+              </Button>
+            </div>
+          </FieldRow>
+        ) : (
+          <FieldRow label="Model ID">
+            <Input
+              value={modelDraft}
+              onChange={(e) => setModelDraft(e.target.value)}
+              onBlur={() => {
+                const v = modelDraft.trim();
+                if (v !== modelId) void setModelId(v);
+              }}
+              placeholder={meta.modelPlaceholder}
+              spellCheck={false}
+              className="h-8 font-mono text-[11.5px]"
+            />
+          </FieldRow>
+        )}
 
         {setContextLimit ? (
           <FieldRow label="Context">

@@ -62,6 +62,7 @@ const RUST_OWNED_BASENAMES: &[&str] = &[
     "lsp-allowed-servers.json",
     "private-network-hosts.json",
     "secrets.json",
+    "tarex-ai-permissions.json",
 ];
 
 /// Write-only deny prefixes (system locations). Read access is *not*

@@ -157,6 +157,18 @@ pub struct ShellState {
     next_bg_id: AtomicU32,
 }
 
+impl ShellState {
+    /// Current working directory of a live agent shell session, used by the
+    /// permission engine to resolve relative paths against the real cwd.
+    pub fn session_cwd(&self, id: u32) -> Option<String> {
+        self.sessions
+            .read()
+            .ok()?
+            .get(&id)
+            .map(|session| session.current_cwd())
+    }
+}
+
 impl Default for ShellState {
     fn default() -> Self {
         Self {

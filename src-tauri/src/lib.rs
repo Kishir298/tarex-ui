@@ -305,6 +305,9 @@ pub fn run() {
                 Err(error) => log::warn!("audit log has no data directory: {error}"),
             }
             modules::keyboard::install(_app.handle());
+            if let Err(error) = modules::ai_permission::init_store(_app.handle()) {
+                log::warn!("agent permission store unavailable: {error}");
+            }
             // Mirror the path registry into the asset protocol scope so media
             // previews resolve exactly the paths fs_* would allow. The static
             // scope in tauri.conf.json no longer grants `**`.
@@ -357,6 +360,7 @@ pub fn run() {
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
         .manage(modules::ai_session::AiSessionState::default())
+        .manage(modules::ai_permission::PermissionState::default())
         .manage(modules::git::approval::GitApprovalState::default())
         .manage(fs::grep::ContentSearchState::default())
         .manage({
@@ -408,12 +412,17 @@ pub fn run() {
             modules::ai_session::ai_session_create,
             modules::ai_session::ai_session_set_plan_mode,
             modules::ai_session::ai_session_plan_mode,
+            modules::ai_session::ai_read_file,
+            modules::ai_session::ai_read_dir,
             modules::ai_session::ai_write_file,
             modules::ai_session::ai_shell_session_open,
             modules::ai_session::ai_shell_session_run,
             modules::ai_session::ai_shell_bg_spawn,
             modules::ai_session::ai_create_file,
             modules::ai_session::ai_create_dir,
+            modules::ai_permission::ai_permission_check,
+            modules::ai_permission::ai_permission_resolve,
+            modules::ai_permission::ai_permission_rules,
             modules::process_control::suspended_processes,
             modules::process_control::control_process,
             modules::process_control::efficiency_mode_set,

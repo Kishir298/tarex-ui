@@ -1,20 +1,14 @@
-//! Agent session tokens and native plan-mode enforcement.
-//!
-//! Plan mode ("propose changes, do not apply them") used to be a renderer-only
-//! flag, so every write tool had to remember to check it. The check now also
-//! lives here: agent writes go through [`ai_write_file`] / [`ai_create_file`] /
-//! [`ai_create_dir`], which require a live session token and refuse while plan
-//! mode is on. A write tool that forgets its own check still cannot mutate.
-//!
-//! This is defence in depth for the agent tool surface, not a boundary against
-//! a compromised renderer — the renderer picks which command to call, and the
-//! user's own editor writes through `fs_write_file` and stays unaffected.
+//! Agent session tokens, native plan-mode enforcement, and the native
+//! permission gate for agent file and shell operations.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 use tauri::State;
 
+use crate::modules::ai_permission::{self, PermissionState};
 use crate::modules::audit;
 use crate::modules::fs;
 use crate::modules::shell::{self, session::SessionRunOutput, ShellState};
@@ -29,36 +23,41 @@ const SESSION_ERROR: &str = "agent session token is not active";
 
 #[derive(Default)]
 pub struct AiSessionState {
-    /// Opaque token identifying the agent write surface. Created on first use
-    /// and kept for the lifetime of the process.
-    token: RwLock<Option<String>>,
+    /// Active tokens mapped to their immutable canonical agent workspace root.
+    sessions: RwLock<HashMap<String, PathBuf>>,
     plan_mode: AtomicBool,
 }
 
 impl AiSessionState {
+    /// Creates a new session token bound to `workspace`. The binding is
+    /// immutable for the life of the token.
+    fn issue_for(&self, workspace: PathBuf) -> String {
+        let token = new_token();
+        self.sessions
+            .write()
+            .expect("agent session state poisoned")
+            .insert(token.clone(), workspace);
+        token
+    }
+
+    #[cfg(test)]
     fn issue(&self) -> String {
-        if let Ok(token) = self.token.read() {
-            if let Some(existing) = token.as_ref() {
-                return existing.clone();
-            }
-        }
-        let issued = new_token();
-        if let Ok(mut slot) = self.token.write() {
-            // A concurrent creator may have won the race; keep the first one so
-            // every renderer holds the same token.
-            if let Some(existing) = slot.as_ref() {
-                return existing.clone();
-            }
-            *slot = Some(issued.clone());
-        }
-        issued
+        self.issue_for(default_workspace())
+    }
+
+    pub fn workspace_root(&self, candidate: &str) -> Option<PathBuf> {
+        self.sessions
+            .read()
+            .expect("agent session state poisoned")
+            .get(candidate)
+            .cloned()
     }
 
     fn matches(&self, candidate: &str) -> bool {
-        self.token
+        self.sessions
             .read()
-            .map(|slot| slot.as_deref() == Some(candidate))
-            .unwrap_or(false)
+            .expect("agent session state poisoned")
+            .contains_key(candidate)
     }
 
     fn set_plan_mode(&self, active: bool) {
@@ -68,6 +67,15 @@ impl AiSessionState {
     fn plan_mode(&self) -> bool {
         self.plan_mode.load(Ordering::Relaxed)
     }
+}
+
+fn default_workspace() -> PathBuf {
+    crate::modules::ai_permission::shell::canonical_with_suffix(
+        &crate::modules::workspace::launch_cwd_snapshot()
+            .or_else(|| std::env::current_dir().ok())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from(".")),
+    )
 }
 
 /// Process-unique, non-sequential token. Secrecy is not the point — the
@@ -113,9 +121,32 @@ pub fn ensure_writable(state: &AiSessionState, token: &str) -> Result<(), String
     ensure_agent_action(state, token)
 }
 
+/// Creates a scoped agent session. Each call issues a fresh token bound to the
+/// canonical workspace root; the root cannot be changed afterwards.
 #[tauri::command]
-pub fn ai_session_create(state: State<'_, AiSessionState>) -> String {
-    state.issue()
+pub fn ai_session_create(
+    workspace_root: Option<String>,
+    state: State<'_, AiSessionState>,
+) -> Result<String, String> {
+    let root = match workspace_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let canonical = ai_permission::shell::canonical_with_suffix(Path::new(raw));
+            #[cfg(not(windows))]
+            let wsl_like = raw.starts_with('/');
+            #[cfg(windows)]
+            let wsl_like = raw.starts_with('/') && !Path::new(raw).exists();
+            if !canonical.is_dir() && !wsl_like {
+                return Err(format!("agent workspace is not a directory: {raw}"));
+            }
+            canonical
+        }
+        None => default_workspace(),
+    };
+    Ok(state.issue_for(root))
 }
 
 /// Returns the new plan-mode state so the caller can treat a refused IPC the
@@ -131,20 +162,89 @@ pub fn ai_session_plan_mode(state: State<'_, AiSessionState>) -> bool {
     state.plan_mode()
 }
 
-/// Agent counterpart of `fs_write_file`. Gated on the session token, then
-/// handed to the same implementation the editor uses so the two paths can
-/// never diverge on authorisation or atomicity.
+/// Agent counterpart of `fs_read_file`, gated on the session token and the
+/// native permission engine before the shared filesystem implementation runs.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_read_file(
+    path: String,
+    workspace: Option<WorkspaceEnv>,
+    force: Option<bool>,
+    session: String,
+    approval_id: Option<String>,
+    agent: State<'_, AiSessionState>,
+    permissions: State<'_, PermissionState>,
+    registry: State<'_, WorkspaceRegistry>,
+) -> Result<fs::file::ReadResult, String> {
+    ensure_agent_action(agent.inner(), &session)?;
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "read_file",
+        None,
+        Some(&path),
+        None,
+        approval_id.as_deref(),
+    )?;
+    fs::file::fs_read_file(path, workspace, force, registry).await
+}
+
+/// Agent counterpart of `fs_read_dir`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_read_dir(
+    path: String,
+    show_hidden: bool,
+    git_decorations: Option<bool>,
+    workspace: Option<WorkspaceEnv>,
+    session: String,
+    approval_id: Option<String>,
+    agent: State<'_, AiSessionState>,
+    permissions: State<'_, PermissionState>,
+    registry: State<'_, WorkspaceRegistry>,
+) -> Result<Vec<fs::tree::DirEntry>, String> {
+    ensure_agent_action(agent.inner(), &session)?;
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "list_directory",
+        None,
+        Some(&path),
+        None,
+        approval_id.as_deref(),
+    )?;
+    fs::tree::fs_read_dir(path, show_hidden, git_decorations, workspace, registry).await
+}
+
+/// Agent counterpart of `fs_write_file`. Gated on the session token and the
+/// native permission engine, then handed to the same implementation the editor
+/// uses so the two paths can never diverge on authorisation or atomicity.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn ai_write_file(
     path: String,
     content: String,
     workspace: Option<WorkspaceEnv>,
     session: String,
+    approval_id: Option<String>,
     agent: State<'_, AiSessionState>,
+    permissions: State<'_, PermissionState>,
     app: tauri::AppHandle,
     registry: State<'_, WorkspaceRegistry>,
 ) -> Result<u64, String> {
     ensure_writable(agent.inner(), &session)?;
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "write_file",
+        None,
+        Some(&path),
+        None,
+        approval_id.as_deref(),
+    )?;
     fs::file::fs_write_file(path, content, workspace, Some("ai".into()), app, registry).await
 }
 
@@ -153,10 +253,22 @@ pub fn ai_create_file(
     path: String,
     workspace: Option<WorkspaceEnv>,
     session: String,
+    approval_id: Option<String>,
     agent: State<'_, AiSessionState>,
+    permissions: State<'_, PermissionState>,
     registry: State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     ensure_writable(agent.inner(), &session)?;
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "create_file",
+        None,
+        Some(&path),
+        None,
+        approval_id.as_deref(),
+    )?;
     fs::mutate::fs_create_file(path, workspace, registry)
 }
 
@@ -165,10 +277,22 @@ pub fn ai_create_dir(
     path: String,
     workspace: Option<WorkspaceEnv>,
     session: String,
+    approval_id: Option<String>,
     agent: State<'_, AiSessionState>,
+    permissions: State<'_, PermissionState>,
     registry: State<'_, WorkspaceRegistry>,
 ) -> Result<(), String> {
     ensure_writable(agent.inner(), &session)?;
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "create_directory",
+        None,
+        Some(&path),
+        None,
+        approval_id.as_deref(),
+    )?;
     fs::mutate::fs_create_dir(path, workspace, registry)
 }
 
@@ -199,6 +323,8 @@ pub struct ShellRunRequest {
     pub cwd: Option<String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub approval_id: Option<String>,
 }
 
 /// Agent counterpart of `shell_session_run`.
@@ -209,9 +335,24 @@ pub async fn ai_shell_session_run(
     workspace: Option<WorkspaceEnv>,
     session: String,
     agent: tauri::State<'_, AiSessionState>,
+    permissions: tauri::State<'_, PermissionState>,
     request: ShellRunRequest,
 ) -> Result<SessionRunOutput, String> {
     ensure_agent_action(agent.inner(), &session)?;
+    let cwd = state
+        .inner()
+        .session_cwd(request.id)
+        .or_else(|| request.cwd.clone());
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "shell",
+        Some(&request.command),
+        None,
+        cwd.as_deref().map(Path::new),
+        request.approval_id.as_deref(),
+    )?;
     shell::run_in_session(
         state.inner(),
         registry.inner(),
@@ -226,6 +367,7 @@ pub async fn ai_shell_session_run(
 
 /// Agent counterpart of `shell_bg_spawn`.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn ai_shell_bg_spawn(
     state: tauri::State<'_, ShellState>,
     registry: tauri::State<'_, WorkspaceRegistry>,
@@ -233,9 +375,21 @@ pub fn ai_shell_bg_spawn(
     cwd: Option<String>,
     workspace: Option<WorkspaceEnv>,
     session: String,
+    approval_id: Option<String>,
     agent: tauri::State<'_, AiSessionState>,
+    permissions: tauri::State<'_, PermissionState>,
 ) -> Result<u32, String> {
     ensure_agent_action(agent.inner(), &session)?;
+    ai_permission::require_permission(
+        agent.inner(),
+        permissions.inner(),
+        &session,
+        "shell",
+        Some(&command),
+        None,
+        cwd.as_deref().map(Path::new),
+        approval_id.as_deref(),
+    )?;
     shell::spawn_background(state.inner(), registry.inner(), command, cwd, workspace)
 }
 
@@ -253,15 +407,21 @@ mod tests {
     }
 
     #[test]
-    fn issue_is_stable_for_the_life_of_the_state() {
+    fn each_session_has_its_own_immutable_workspace_root() {
         let state = AiSessionState::default();
-        let first = state.issue();
-        assert_eq!(
-            state.issue(),
-            first,
-            "a second create must not invalidate the first token"
-        );
-        assert!(ensure_writable(&state, &first).is_ok());
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let root_a = ai_permission::shell::canonical_with_suffix(first.path());
+        let root_b = ai_permission::shell::canonical_with_suffix(second.path());
+        let token_a = state.issue_for(root_a.clone());
+        let token_b = state.issue_for(root_b.clone());
+        assert_ne!(token_a, token_b);
+        assert_eq!(state.workspace_root(&token_a), Some(root_a));
+        assert_eq!(state.workspace_root(&token_b), Some(root_b));
+        assert!(state.workspace_root("made-up").is_none());
+        // Tokens from one state never satisfy another.
+        let other = AiSessionState::default();
+        assert!(other.workspace_root(&token_a).is_none());
     }
 
     #[test]

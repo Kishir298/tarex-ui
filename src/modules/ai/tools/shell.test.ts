@@ -3,6 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolContext } from "./context";
 
 const nativeMock = vi.hoisted(() => ({
+  aiPermissionCheck: vi.fn(async () => ({
+    decision: "allow" as const,
+    reason: null,
+    requestId: null,
+  })),
+  aiPermissionResolve: vi.fn(),
   aiShellSessionOpen: vi.fn(async () => 1),
   aiShellSessionRun: vi.fn(),
   shellSessionClose: vi.fn(async () => undefined),
@@ -29,6 +35,7 @@ vi.mock("@/modules/workspace", () => ({
   useWorkspaceEnvStore: { subscribe: vi.fn(() => () => {}) },
 }));
 
+import { clearPermissionState } from "../lib/permission";
 import { buildShellTools, closeSessionShells } from "./shell";
 
 const toolOptions: ToolExecutionOptions = {
@@ -71,6 +78,12 @@ async function run(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearPermissionState();
+  nativeMock.aiPermissionCheck.mockResolvedValue({
+    decision: "allow",
+    reason: null,
+    requestId: null,
+  });
   securityMock.checkShellCommand.mockReturnValue({ ok: true });
   nativeMock.aiShellSessionOpen.mockResolvedValue(1);
   closeSessionShells("session");
@@ -191,6 +204,7 @@ describe("bash_background", () => {
       "pnpm dev",
       "/workspace",
       "session-token",
+      undefined,
     );
   });
 });

@@ -10,6 +10,12 @@ const nativeMock = vi.hoisted(() => ({
   aiSessionCreate: vi.fn(async () => "test-session"),
   aiSetPlanMode: vi.fn(async (active: boolean) => active),
   aiWriteFile: vi.fn(async () => 1),
+  aiPermissionCheck: vi.fn(async () => ({
+    decision: "allow" as const,
+    reason: null,
+    requestId: null,
+  })),
+  aiPermissionResolve: vi.fn(),
 }));
 
 const planMock = vi.hoisted(() => ({
@@ -34,6 +40,7 @@ vi.mock("../store/planStore", () => ({
 }));
 
 import { resetAiSession } from "../lib/agentSession";
+import { clearPermissionState } from "../lib/permission";
 import { buildEditTools } from "./edit";
 
 const toolOptions: ToolExecutionOptions = {
@@ -94,6 +101,12 @@ async function runMultiEdit(
 beforeEach(() => {
   vi.clearAllMocks();
   resetAiSession();
+  clearPermissionState();
+  nativeMock.aiPermissionCheck.mockResolvedValue({
+    decision: "allow",
+    reason: null,
+    requestId: null,
+  });
   nativeMock.canonicalize.mockImplementation(async (p: string) => p);
   nativeMock.writeFile.mockResolvedValue(undefined);
   nativeMock.aiSessionCreate.mockResolvedValue("test-session");
@@ -200,6 +213,7 @@ describe("edit tool replacement", () => {
       FILE,
       "hello there",
       "test-session",
+      undefined,
     );
     expect(nativeMock.writeFile).not.toHaveBeenCalled();
   });
@@ -217,6 +231,7 @@ describe("edit tool replacement", () => {
       FILE,
       "z b z b z",
       "test-session",
+      undefined,
     );
     expect(nativeMock.writeFile).not.toHaveBeenCalled();
   });
@@ -237,6 +252,7 @@ describe("multi_edit atomicity", () => {
       FILE,
       "1 2",
       "test-session",
+      undefined,
     );
     expect(nativeMock.writeFile).not.toHaveBeenCalled();
   });

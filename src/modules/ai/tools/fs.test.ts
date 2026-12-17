@@ -12,6 +12,15 @@ const nativeMock = vi.hoisted(() => ({
   aiSetPlanMode: vi.fn(async (active: boolean) => active),
   aiWriteFile: vi.fn(async () => 1),
   aiCreateDir: vi.fn(async () => undefined),
+  aiCreateFile: vi.fn(async () => undefined),
+  aiReadFile: vi.fn(),
+  aiReadDir: vi.fn(),
+  aiPermissionCheck: vi.fn(async () => ({
+    decision: "allow" as const,
+    reason: null,
+    requestId: null,
+  })),
+  aiPermissionResolve: vi.fn(),
   readDir: vi.fn(),
 }));
 
@@ -42,6 +51,7 @@ vi.mock("../store/planStore", () => ({
 }));
 
 import { resetAiSession } from "../lib/agentSession";
+import { clearPermissionState } from "../lib/permission";
 import { buildFsTools } from "./fs";
 
 const toolOptions: ToolExecutionOptions = {
@@ -112,10 +122,22 @@ it("keeps credential-shaped names out of directory listings", async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   resetAiSession();
+  clearPermissionState();
   nativeMock.canonicalize.mockImplementation(async (p: string) => p);
   nativeMock.readFile.mockRejectedValue(new Error("ENOENT"));
+  nativeMock.aiReadFile.mockImplementation((...args: unknown[]) =>
+    (nativeMock.readFile as (...a: unknown[]) => unknown)(...args),
+  );
+  nativeMock.aiReadDir.mockImplementation((...args: unknown[]) =>
+    (nativeMock.readDir as (...a: unknown[]) => unknown)(...args),
+  );
   nativeMock.aiSessionCreate.mockResolvedValue("test-session");
   nativeMock.aiWriteFile.mockResolvedValue(1);
+  nativeMock.aiPermissionCheck.mockResolvedValue({
+    decision: "allow",
+    reason: null,
+    requestId: null,
+  });
   planMock.active = false;
 });
 
@@ -127,6 +149,7 @@ describe("write_file", () => {
       FILE,
       "hi",
       "test-session",
+      undefined,
     );
     expect(nativeMock.writeFile).not.toHaveBeenCalled();
   });
@@ -170,7 +193,11 @@ describe("create_directory", () => {
   it("creates through the gated agent surface", async () => {
     const result = await runCreateDir({ path: DIR });
     expect(result).toMatchObject({ ok: true });
-    expect(nativeMock.aiCreateDir).toHaveBeenCalledWith(DIR, "test-session");
+    expect(nativeMock.aiCreateDir).toHaveBeenCalledWith(
+      DIR,
+      "test-session",
+      undefined,
+    );
     expect(nativeMock.createDir).not.toHaveBeenCalled();
   });
 

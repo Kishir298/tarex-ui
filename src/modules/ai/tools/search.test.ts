@@ -6,12 +6,22 @@ const nativeMock = vi.hoisted(() => ({
   canonicalize: vi.fn(async (path: string) => path),
   glob: vi.fn(),
   grep: vi.fn(),
+  aiSessionCreate: vi.fn(async () => "test-session"),
+  aiSetPlanMode: vi.fn(async (active: boolean) => active),
+  aiPermissionCheck: vi.fn(async () => ({
+    decision: "allow" as const,
+    reason: null,
+    requestId: null,
+  })),
+  aiPermissionResolve: vi.fn(),
 }));
 
 vi.mock("../lib/native", () => ({
   native: nativeMock,
 }));
 
+import { resetAiSession } from "../lib/agentSession";
+import { clearPermissionState } from "../lib/permission";
 import { buildSearchTools } from "./search";
 
 const toolOptions: ToolExecutionOptions = {
@@ -47,6 +57,13 @@ describe("AI search tools path safety", () => {
     nativeMock.canonicalize.mockClear();
     nativeMock.glob.mockReset();
     nativeMock.grep.mockReset();
+    resetAiSession();
+    clearPermissionState();
+    nativeMock.aiPermissionCheck.mockResolvedValue({
+      decision: "allow",
+      reason: null,
+      requestId: null,
+    });
   });
 
   it("filters grep hits that read_file would refuse", async () => {

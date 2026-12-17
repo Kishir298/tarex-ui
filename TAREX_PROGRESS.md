@@ -621,9 +621,11 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
 ## macOS/Linux release fixes and Rust AI permission engine (2026-12-17)
 
 - [x] Tried pinned macOS labels: `macos-15-intel` builds, but `macos-15`
-      (arm64) has no runner for this repo and is cancelled after 15 minutes.
-      Restored `macos-latest` (resolves to `macos-26-arm64`, as in successful
-      run 47746644711) with a non-cancelling release concurrency group.
+      (arm64) and `macos-latest` stay queued with no runner for this repo and
+      are cancelled after 15 minutes. Both macOS jobs now use
+      `macos-15-intel`; the Apple Silicon job cross-compiles its target there,
+      matching how the last successful release run cross-compiled the Intel
+      target.
 - [x] Fixed macOS `mode_t` compilation errors in `modules/fs/relative.rs`
       (`mkdirat`/`openat` mode arguments).
 - [x] Added assembled release asset audit (`scripts/release.mjs` `verify`

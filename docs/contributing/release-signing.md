@@ -97,12 +97,12 @@ them before any step ran because no runner was assigned: the job had an empty
 `runner_name` and no steps. The workflow now pins explicit images:
 `macos-15` (Apple Silicon, arm64) for `aarch64-apple-darwin` and
 `macos-15-intel` (Intel, x64) for `x86_64-apple-darwin`. Follow-up dry run
-50043428210 showed that `macos-15-intel` runs, but `macos-15` stays queued with
-no runner for 15 minutes and is then cancelled. The workflow therefore uses
-`macos-latest` for both macOS jobs, exactly as the last successful release run
-(47746644711). On GitHub's current image map, `macos-latest` resolves to
-`macos-26-arm64`; the Intel target cross-compiles there. An Apple Silicon job
-on an Intel-only image would need the arm64 image to be available again.
+50043428210 showed that `macos-15-intel` runs, but `macos-15` (arm64) and `macos-latest` stay queued
+with no runner and are cancelled after 15 minutes. The workflow therefore uses
+`macos-15-intel` for both macOS jobs: the Intel job builds its native target,
+and the Apple Silicon job cross-compiles `aarch64-apple-darwin` on the same
+working image. If GitHub makes an arm64 image available to this repository
+again, the Apple Silicon job can be moved back to a native arm64 label.
 A non-cancelling `release-<ref>` concurrency group stops overlapping dispatches
 from competing for the same macOS capacity.
 

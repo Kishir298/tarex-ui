@@ -522,8 +522,11 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       were queued with no runner assigned (`runner_name: null`), the same
       hosted-runner availability issue seen on run 28; they are not code
       failures.
-- [ ] Rust compile/tests run locally: blocked by Windows Application Control
-      (`os error 4551`) on this workstation; CI is the verifier.
+- [x] Rust tests run from WSL against the Windows checkout:
+      `cargo test --manifest-path src-tauri/Cargo.toml --locked` passed
+      (435 passed, 1 ignored in the main crate; integration suites passed).
+- [ ] Native Windows desktop build remains blocked by Windows Application
+      Control (`os error 4551`) when it rejects a generated Cargo build script.
 - [ ] Real GUI inspection of the Developer window, graphical editor, preview,
       and Settings > GitHub was not performed in this session (no runnable
       bundle).
@@ -553,3 +556,62 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       then were cancelled by the queue timeout. This is a GitHub hosted macOS
       runner availability issue; rerun on a day with macOS capacity to confirm
       macOS `rust-test` and `terminal-test` pass.
+
+## Ollama model discovery (2026-12-16)
+
+- [x] Native `ollama_list_models` command reads the local Ollama `/api/tags`
+      endpoint through the network safety checks and returns all downloaded
+      model names.
+- [x] CONFIG detects a running Ollama server, automatically uses its configured
+      base URL (default `http://localhost:11434/v1`), and lists models with a
+      refresh action instead of requiring a manually entered single model ID.
+- [x] AI model picker exposes each discovered Ollama model as its own model;
+      the legacy `ollama-local` setting continues to use the configured model.
+- [x] Typecheck and full frontend suite pass: 1,487 passed, 1 skipped.
+- [x] WSL Rust tests pass (435 passed, 1 ignored in the main crate; integration
+      suites pass); native Windows build is blocked by the enforced App Control
+      policy described below.
+- [ ] GUI verification of model discovery remains unrun.
+
+## Terminal selection and context-menu behavior (2026-12-17)
+
+- [x] Suppress the WebView's native context menu when no application context
+      menu handled the right-click; preserve Radix menus that already prevent
+      the event.
+- [x] Terminal text selection remains available while mouse reporting is off;
+      hold Shift while dragging when a terminal coding agent captures mouse
+      input.
+- [x] Focused frontend checks pass (13 tests); full suite passes (1,487 passed,
+      1 skipped), `pnpm check-types` passes, and `pnpm build` succeeds.
+- [x] Rust formatting check and WSL Rust test suite pass (435 passed, 1
+      ignored in the main crate; integration suites pass).
+- [ ] Native Windows desktop build and GUI runtime verification remain blocked:
+      the local Tauri build reached Rust compilation, then Code Integrity event
+      3077 blocked `anyhow`'s generated `build_script_build.exe` (policy
+      `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`; correlated event 3089 reports
+      zero signatures and publisher `Unknown`). The installed app is stale, so
+      it is not evidence for this source change.
+- [x] GitHub CLI 2.108.0 is installed on Windows.
+- [ ] Release workflow has not been dispatched; `gh auth status` reports no
+      authenticated GitHub host yet. Use the repository workflow to build and
+      publish all supported platforms after authentication.
+
+## Windows Application Control diagnosis (2026-12-17)
+
+- [x] Reproduced with `corepack pnpm tauri build --debug --no-bundle`: the CLI
+      helper and frontend build completed, then Cargo failed to execute
+      `src-tauri/target/debug/build/anyhow/20c6a7583fac0d4a/out/build_script_build.exe`
+      with `os error 4551`.
+- [x] Windows Code Integrity event 3077 names that exact executable, Cargo as
+      the parent process, and policy ID `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`.
+      Correlated event 3089 reports `TotalSignatureCount=0` and publisher
+      `Unknown`, confirming the generated executable is unsigned and did not
+      satisfy the enforced signing policy. Microsoft identifies that policy as
+      `VerifiedAndReputableDesktop`, the base policy used when Smart App
+      Control is on ([policy reference](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/inbox-appcontrol-policies)).
+- [ ] Local compilation cannot complete under the current policy. Do not
+      weaken or bypass App Control; use the signed/controlled CI release path.
+- [ ] This failure is a developer-build toolchain block. It does not by itself
+      establish why an installed Tarex app was blocked; verify that separately
+      against the installed executable's Authenticode signature and its own
+      Code Integrity events.

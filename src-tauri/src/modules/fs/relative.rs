@@ -177,7 +177,7 @@ mod platform {
                 parent.fd,
                 name.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                0o666 as libc::c_uint,
+                0o666 as libc::mode_t,
             )
         };
         if fd < 0 {
@@ -198,7 +198,7 @@ mod platform {
             let name = cstring(component.as_bytes())?;
             if index == last {
                 let result =
-                    unsafe { libc::mkdirat(current.fd, name.as_ptr(), 0o777 as libc::c_uint) };
+                    unsafe { libc::mkdirat(current.fd, name.as_ptr(), 0o777 as libc::mode_t) };
                 if result != 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -208,7 +208,7 @@ mod platform {
                 Ok(child) => current = child,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     let result =
-                        unsafe { libc::mkdirat(current.fd, name.as_ptr(), 0o777 as libc::c_uint) };
+                        unsafe { libc::mkdirat(current.fd, name.as_ptr(), 0o777 as libc::mode_t) };
                     if result != 0 {
                         let mkdir_error = io::Error::last_os_error();
                         if mkdir_error.kind() != io::ErrorKind::AlreadyExists {

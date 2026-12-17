@@ -177,7 +177,9 @@ mod platform {
                 parent.fd,
                 name.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                0o666 as libc::mode_t,
+                // openat is variadic: the mode argument is promoted like C's
+                // default argument promotion, which is c_uint everywhere.
+                0o666 as libc::c_uint,
             )
         };
         if fd < 0 {

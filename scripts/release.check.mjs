@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {releaseVersion, mergeManifests, validateSignature} from './release.mjs';
-import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -41,4 +41,37 @@ test('stamping keeps app, Cargo workspace, lockfile and CI versions identical',(
     assert.equal((readFileSync(join(directory,'src-tauri/Cargo.toml'),'utf8').match(/version = "0.10.6"/g)||[]).length,2);
     assert.equal(readFileSync(environment,'utf8'),'TAREX_RELEASE_VERSION=0.10.6\n');
   } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+test('assembled release assets require every package, signature and matching checksum',async()=>{
+  const {auditReleaseDirectory, requiredPackages, REQUIRED_PLATFORMS}=await import('./release.mjs');
+  const {createHash}=await import('node:crypto');
+  const version='0.1.14',repo='Kishir298/tarex-ui',tag='build-14-1';
+  const directory=mkdtempSync(join(tmpdir(),'tarex-assets-'));
+  try{
+    const packages=requiredPackages();
+    assert.equal(packages.length,9);
+    for(const name of packages) writeFileSync(join(directory,name),`payload-${name}`);
+    const signature=Buffer.from(`untrusted comment: fixture\nsignature\ntrusted comment: version:${version}\nsignature`).toString('base64');
+    const platforms={};
+    for(const platform of REQUIRED_PLATFORMS){
+      const entry=packages.find(name=>platform.startsWith('windows')?name.endsWith(platform.endsWith('msi')?'.msi':'.exe'):platform.startsWith('darwin')?name.endsWith('.app.tar.gz')&&(platform.endsWith('aarch64')?name.includes('aarch64'):name.includes('x86_64-apple')):platform==='linux-x86_64'?name.endsWith('.AppImage'):false);
+      assert.ok(entry,`fixture asset for ${platform}`);
+      writeFileSync(join(directory,`${entry}.sig`),signature);
+      platforms[platform]={url:`https://github.com/${repo}/releases/download/${tag}/${entry}`,signature};
+    }
+    writeFileSync(join(directory,'latest.json'),JSON.stringify({version,platforms}));
+    writeFileSync(join(directory,'updater-note.json'),'{}');
+    const writeSums=()=>{
+      const sums=readdirSync(directory).filter(name=>name!=='SHA256SUMS').sort().map(name=>`${createHash('sha256').update(readFileSync(join(directory,name))).digest('hex')}  ${name}`);
+      writeFileSync(join(directory,'SHA256SUMS'),`${sums.join('\n')}\n`);
+    };
+    writeSums();
+    auditReleaseDirectory(directory,version);
+    const dmg=join(directory,'Tarex-UI-aarch64-apple-darwin.dmg');
+    writeFileSync(dmg,'tampered');
+    assert.throws(()=>auditReleaseDirectory(directory,version),/mismatch/);
+    rmSync(dmg);
+    assert.throws(()=>auditReleaseDirectory(directory,version),/missing package/);
+  }finally{rmSync(directory,{recursive:true,force:true});}
 });

@@ -89,3 +89,20 @@ check Ed25519 over the Blake2b-512 digest of the package against
 `plugins.updater.pubkey`. The Tauri CLI in this repository has no `signer
 verify` subcommand, so a script (or `minisign -V -P <pubkey>`) is the way to
 check without installing anything.
+
+## macOS runner labels and queue cancellation
+
+The `build-13-1` run queued both macOS jobs on `macos-latest` and GitHub cancelled
+them before any step ran because no runner was assigned: the job had an empty
+`runner_name` and no steps. The workflow now pins explicit images:
+`macos-15` (Apple Silicon, arm64) for `aarch64-apple-darwin` and
+`macos-15-intel` (Intel, x64) for `x86_64-apple-darwin`. This avoids the shared
+`macos-latest` queue and matches each build to its native architecture.
+A non-cancelling `release-<ref>` concurrency group stops overlapping dispatches
+from competing for the same macOS capacity.
+
+`scripts/release.mjs manifest` now runs `auditReleaseDirectory` before upload:
+all nine packages must exist and be non-empty, `latest.json` must reference each
+of the six updater platforms with a non-empty `.sig` file, and `SHA256SUMS` must
+list every file with a matching SHA-256 digest. `node scripts/release.mjs verify`
+runs the same audit on an assembled directory.

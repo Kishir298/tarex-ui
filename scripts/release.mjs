@@ -20,8 +20,61 @@ export function validateSignature(signature, version) {
   return signature.trim();
 }
 
+export const TARGET_LAYOUT = {
+  'aarch64-apple-darwin': [['dmg', '.dmg'], ['macos', '.app.tar.gz', 'darwin-aarch64']],
+  'x86_64-apple-darwin': [['dmg', '.dmg'], ['macos', '.app.tar.gz', 'darwin-x86_64']],
+  'x86_64-unknown-linux-gnu': [['deb', '.deb'], ['rpm', '.rpm'], ['appimage', '.AppImage', 'linux-x86_64']],
+  'x86_64-pc-windows-msvc': [['nsis', '.exe', 'windows-x86_64-nsis'], ['msi', '.msi', 'windows-x86_64-msi']],
+};
+
+export const REQUIRED_PLATFORMS = ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis'];
+
+export function requiredPackages() {
+  return Object.entries(TARGET_LAYOUT).flatMap(([target, choices]) => choices.map(([, extension]) => `Tarex-UI-${target}${extension}`));
+}
+
+export function auditReleaseDirectory(directory, version) {
+  const names = new Set(readdirSync(directory));
+  const missing = [];
+  for (const name of requiredPackages()) {
+    if (!names.has(name)) missing.push(`missing package ${name}`);
+    else if (readFileSync(join(directory, name)).length === 0) missing.push(`empty package ${name}`);
+  }
+  if (!names.has('latest.json')) missing.push('missing latest.json');
+  else {
+    const manifest = JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8'));
+    if (manifest.version !== version) missing.push('latest.json version mismatch');
+    for (const platform of REQUIRED_PLATFORMS) {
+      const entry = manifest.platforms?.[platform];
+      if (!entry) { missing.push(`latest.json missing ${platform}`); continue; }
+      const file = decodeURIComponent(basename(new URL(entry.url).pathname));
+      if (!names.has(file)) missing.push(`latest.json references missing ${file}`);
+      const sig = `${file}.sig`;
+      if (!names.has(sig) || readFileSync(join(directory, sig)).length === 0) missing.push(`missing signature for ${file}`);
+    }
+  }
+  if (!names.has('SHA256SUMS')) missing.push('missing SHA256SUMS');
+  else {
+    const raw = readFileSync(join(directory, 'SHA256SUMS'), 'utf8').replaceAll('\r', '');
+    const listed = new Map();
+    for (const line of raw.trim().split('\n')) {
+      const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
+      if (match) listed.set(match[2], match[1]);
+    }
+    for (const name of requiredPackages()) {
+      if (!listed.has(name)) { missing.push(`SHA256SUMS missing ${name}`); continue; }
+      if (!names.has(name)) continue;
+      const actual = createHash('sha256').update(readFileSync(join(directory, name))).digest('hex');
+      if (actual !== listed.get(name)) missing.push(`SHA256SUMS mismatch for ${name}`);
+    }
+    for (const name of names) {
+      if (name !== 'SHA256SUMS' && !listed.has(name)) missing.push(`SHA256SUMS omits ${name}`);
+    }
+  }
+  if (missing.length) throw new Error(`Release assets are incomplete: ${missing.join('; ')}`);
+}
+
 export function mergeManifests(fragments, version, repo, tag) {
-  const required = ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis'];
   const platforms = {};
   const prefix = `https://github.com/${repo}/releases/download/${tag}/`;
   for (const fragment of fragments) {
@@ -31,7 +84,7 @@ export function mergeManifests(fragments, version, repo, tag) {
       platforms[target] = {url: asset.url, signature: validateSignature(asset.signature, version)};
     }
   }
-  if (required.some(target => !platforms[target])) throw new Error('Release is missing an updater platform');
+  if (REQUIRED_PLATFORMS.some(target => !platforms[target])) throw new Error('Release is missing an updater platform');
   return {version, notes: `Tarex UI ${version}. Updates are cryptographically signed.`, pub_date: new Date().toISOString(), platforms};
 }
 
@@ -67,12 +120,7 @@ function main(mode) {
   const output = 'release-assets';
   if (mode === 'collect') {
     const target = process.env.TAREX_CLI_TARGET;
-    const choices = {
-      'aarch64-apple-darwin': [['dmg','.dmg'],['macos','.app.tar.gz','darwin-aarch64']],
-      'x86_64-apple-darwin': [['dmg','.dmg'],['macos','.app.tar.gz','darwin-x86_64']],
-      'x86_64-unknown-linux-gnu': [['deb','.deb'],['rpm','.rpm'],['appimage','.AppImage','linux-x86_64']],
-      'x86_64-pc-windows-msvc': [['nsis','.exe','windows-x86_64-nsis'],['msi','.msi','windows-x86_64-msi']],
-    }[target];
+    const choices = TARGET_LAYOUT[target];
     if (!choices) throw new Error('Unknown build target');
     mkdirSync(output, {recursive:true});
     const platforms = {};
@@ -82,6 +130,7 @@ function main(mode) {
       const name = `Tarex-UI-${target}${extension}`;
       const destination = join(output, name);
       copyFileSync(matches[0], destination);
+      if (readFileSync(destination).length === 0) throw new Error(`Built package is empty: ${name}`);
       if (!platform) continue;
       // Sign the final bytes, including the post-processed AppImage.
       execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['tauri','signer','sign','--app-version',version,destination], {stdio:'pipe',shell:process.platform === 'win32'});
@@ -92,7 +141,11 @@ function main(mode) {
     writeFileSync(join(output, `updater-${target}.json`), JSON.stringify({version,platforms}));
     return;
   }
-  if (mode !== 'manifest') throw new Error('Usage: release.mjs stamp|collect|manifest');
+  if (mode === 'verify') {
+    auditReleaseDirectory(process.env.TAREX_RELEASE_DIR || output, version);
+    return;
+  }
+  if (mode !== 'manifest') throw new Error('Usage: release.mjs stamp|collect|manifest|verify');
   const fragments = readdirSync(output).filter(name => /^updater-.*\.json$/.test(name)).map(name => JSON.parse(readFileSync(join(output, name), 'utf8')));
   const manifest = mergeManifests(fragments, version, repo, tag);
   for (const asset of Object.values(manifest.platforms)) {
@@ -101,6 +154,7 @@ function main(mode) {
   writeFileSync(join(output,'latest.json'), `${JSON.stringify(manifest,null,2)}\n`);
   const sums = readdirSync(output).filter(name => name !== 'SHA256SUMS').sort().map(name => `${createHash('sha256').update(readFileSync(join(output,name))).digest('hex')}  ${name}`);
   writeFileSync(join(output,'SHA256SUMS'), `${sums.join('\n')}\n`);
+  auditReleaseDirectory(output, version);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv[2]);

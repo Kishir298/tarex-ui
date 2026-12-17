@@ -50,6 +50,11 @@ credentials.json
 *.key
 *.p12
 *.pfx
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.csr
 .npmrc
 
 # Agent tooling state (project id, local session data)

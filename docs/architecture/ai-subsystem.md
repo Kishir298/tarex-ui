@@ -65,12 +65,14 @@ The composer derives `isBusy` from `agentMeta.status` so it can mount safely bef
 
 ## Tools and approval
 
-Tool definitions live under `src/modules/ai/tools/`:
+Tool definitions live under `src/modules/ai/tools/`. All agent file, edit, search and shell tools are gated by the Rust permission engine (`src/modules/ai/lib/permission.ts` sends preflight checks to `ai_permission_check`; native commands re-validate and consume grants).
 
-- Read-only tools (`read_file`, `list_directory`, `grep`, `glob`) auto-execute after passing the security deny-list.
-- Mutating tools (`write_file`, `edit`, `multi_edit`, `create_directory`, `bash_run`, `bash_background`) set `needsApproval: true`. The AI SDK pauses and the UI renders an approval card.
+- Safe operations inside the session workspace auto-execute after passing the deny-list and shell analyzer.
+- Operations outside the workspace, destructive-looking commands, dynamic shell syntax and malformed commands require user approval. The approval card (`AiToolApproval.tsx`) offers exactly **Allow once**, **Always Allow** and **Deny**, plus the Rust-provided reason.
+- **Always Allow** is stored by Rust as a rule scoped to the workspace, tool and normalized operation key. **Deny** always wins and is never overridden by a stored rule.
+- Read-only tools (`read_file`, `list_directory`, `grep`, `glob`) still use the native agent read commands (`ai_read_file`, `ai_read_dir`) so reads are gated by the same boundary.
 - `edit` / `multi_edit` enforce a read-before-edit invariant: the model must have read the file earlier in the session.
-- In plan mode, mutating tools queue edits for batch review instead of applying them immediately.
+- In plan mode, mutating tools queue edits for batch review instead of applying them immediately; queued edits do not mint an agent session or execute natively.
 
 Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalResponses`.
 
@@ -87,7 +89,7 @@ AI-proposed file edits open in an `ai-diff` tab. The user accepts or rejects per
 - Keep the Vercel AI SDK v6 chat shape (`streamText`, tools, step limits); the rest of the UI depends on it.
 - Keys only via `secrets_*` commands; never disk, settings store, or `localStorage`.
 - New providers must justify their bundle cost and unique value.
-- Mutating tools require approval; read-only tools still pass the deny-list.
+- Mutating and external operations require Rust permission approval; read-only tools still pass the deny-list and native gate.
 
 ## See also
 

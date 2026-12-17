@@ -617,3 +617,23 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       no matching Code Integrity block event for this installed executable was
       present in the queried log, so the historical popup itself is not
       independently confirmed by an event record.
+
+## macOS/Linux release fixes and Rust AI permission engine (2026-12-17)
+
+- [x] Pinned macOS jobs to `macos-15` (arm64) and `macos-15-intel` (x64); fixed
+      cancelled macOS runner allocation with a non-cancelling release
+      concurrency group.
+- [x] Fixed macOS `mode_t` compilation errors in `modules/fs/relative.rs`
+      (`mkdirat`/`openat` mode arguments).
+- [x] Added assembled release asset audit (`scripts/release.mjs` `verify`
+      mode) and tests; `.gitignore` covers mobile signing artifacts.
+- [x] Added Rust permission engine (`modules/ai_permission`) enforcing Allow,
+      Allow once, Always Allow and Deny with workspace-scoped rules, immutable
+      per-session workspace roots, compound/POSIX/PowerShell shell analysis,
+      single-use grants and gated native read/write/shell commands.
+- [x] Frontend permission preflight and confirmation card with three choices.
+- [x] Tests: Rust `ai_permission` 15 passed; full Rust lib 450 passed; frontend
+      1,493 passed (1 skipped); typecheck, lint and production build pass.
+- [ ] Limits: renderer-rendered approval card (native grant still enforced);
+      permission engine is not an OS sandbox. Follow-up: move the prompt to a
+      native Rust dialog and add full-app IPC bypass harness coverage.

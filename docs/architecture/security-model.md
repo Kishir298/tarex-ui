@@ -130,11 +130,22 @@ asset-protocol scope. `tauri.conf.json` therefore scopes `assetProtocol` to
 
 ## AI tool approval flow
 
-In `src/modules/ai/tools/tools.ts`:
+The native Rust permission engine (`src-tauri/src/modules/ai_permission/`) is the authority for every AI agent tool call. The renderer preflight only decides when to ask the user; it cannot mint grants.
 
-- Read-only tools (`read_file`, `list_directory`, `grep`, `glob`) auto-execute after passing the deny-list.
-- Mutating tools (`write_file`, `edit`, `multi_edit`, `create_directory`, `run_command`, `shell_session_run`, `shell_bg_spawn`) set `needsApproval: true`. The AI SDK pauses and surfaces a `tool-approval-request` part rendered as a confirmation card.
-- `edit` / `multi_edit` enforce a read-before-edit invariant: the model must have read the file earlier in the session.
+- `ai_session_create(workspace_root)` issues a fresh agent session token bound to one canonical workspace root. The binding is immutable for the life of the token.
+- Every gated call sends the session token, tool, arguments and cwd to `ai_permission_check`. Rust first evaluates the native plan-mode gate, then the request safety and shell analyzer:
+  - Operations contained in the session workspace with no risky semantics return `allow` and run without a dialog.
+  - Requests that leave the workspace (absolute paths, `..`, symlinks, redirection, `cd`, chained or compound commands, environment expansion, globs) or use dynamic or malformed shell syntax return `ask` with a pending request id.
+  - Catastrophic operations (`rm -rf /`, `rm -rf ~`, sudo, `mkfs`, raw disk writes, piping downloads to a shell, sensitive credentials such as `.env` or `~/.ssh`) return `deny`.
+- The UI renders exactly three choices for `ask`: **Allow once**, **Always Allow**, **Deny**. `ai_permission_resolve` records the choice in Rust; a pending request can only be resolved by the session that created it. Allow once creates a single-use grant; Always Allow persists a rule scoped to the exact workspace, tool and normalized operation key (never outside that scope, never overriding deny); Deny records a refusal.
+- Native agent commands (`ai_read_file`, `ai_read_dir`, `ai_write_file`, `ai_create_file`, `ai_create_dir`, `ai_shell_session_run`, `ai_shell_bg_spawn`) re-evaluate the request and require either an auto-allow result or a matching unconsumed grant. A missing, forged, expired or cross-session approval id is refused.
+- Shell analysis (`ai_permission/shell.rs`) splits compound commands (`&&`, `||`, `;`, newlines, pipes), evaluates every part recursively for nested shells (`sh -c`, `bash -c`, `pwsh -Command`, `Invoke-Expression`), resolves paths against cwd and environment, follows symlinks, and treats PowerShell and POSIX syntax. Malformed, unterminated or dynamic syntax cannot auto-execute.
+- Rules persist in `tarex-ai-permissions.json` in the app data directory, which is write-protected in `fs::protect`.
+
+Limitations:
+
+- This is a permission and analysis boundary, not an OS sandbox. A user-approved command still runs with the user's normal privileges; an obfuscated command that the analyzer cannot parse is sent to the user for approval instead of being auto-run.
+- The approval card is rendered by the webview. Native authorization is still enforced on the Rust side, so a compromised renderer cannot execute a gated operation without a matching grant, but a compromised renderer could mislead the user about the prompt text. Hardening the dialog into a native Rust window is a follow-up.
 
 Auto-send after approval uses `lastAssistantMessageIsCompleteWithApprovalResponses`.
 
@@ -189,6 +200,8 @@ directory and rotates it to `audit.1.log` at 4 MB. It records:
   `audit_record`, naming the tool and approval id but never its arguments.
 - `agent-gate` denials: an inactive agent session token, or a mutation blocked
   by native plan mode.
+- `agent-permission` checks, approvals, denials and refusals (workspace-scoped,
+  no raw arguments or file contents).
 - `process-control` allowed/denied for end task, force kill, suspend and resume,
   including the protection reason for a refusal.
 - `dev-workspace` prepare, build, launch and reset.

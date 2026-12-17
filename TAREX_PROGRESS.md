@@ -611,7 +611,9 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       Control is on ([policy reference](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/inbox-appcontrol-policies)).
 - [ ] Local compilation cannot complete under the current policy. Do not
       weaken or bypass App Control; use the signed/controlled CI release path.
-- [ ] This failure is a developer-build toolchain block. It does not by itself
-      establish why an installed Tarex app was blocked; verify that separately
-      against the installed executable's Authenticode signature and its own
-      Code Integrity events.
+- [x] The installed `Tarex UI` executable is version 0.1.12 and
+      `Get-AuthenticodeSignature` reports `NotSigned` (no publisher identity).
+      That is consistent with the reported Smart App Control publisher warning;
+      no matching Code Integrity block event for this installed executable was
+      present in the queried log, so the historical popup itself is not
+      independently confirmed by an event record.

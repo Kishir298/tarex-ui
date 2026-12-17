@@ -157,27 +157,102 @@ export const native = {
   // Agent write surface. These require a live session token and are refused
   // while plan mode is on — see src-tauri/src/modules/ai_session.rs. The
   // user-facing editor keeps using writeFile above.
-  aiSessionCreate: () => invoke<string>("ai_session_create"),
+  aiSessionCreate: (workspaceRoot?: string | null) =>
+    invoke<string>("ai_session_create", { workspaceRoot: workspaceRoot ?? null }),
   aiSetPlanMode: (active: boolean) =>
     invoke<boolean>("ai_session_set_plan_mode", { active }),
   aiPlanMode: () => invoke<boolean>("ai_session_plan_mode"),
-  aiWriteFile: (path: string, content: string, session: string) =>
+  aiPermissionCheck: (params: {
+    session: string;
+    tool: string;
+    command?: string | null;
+    path?: string | null;
+    cwd?: string | null;
+  }) =>
+    invoke<{
+      decision: "allow" | "ask" | "deny";
+      reason?: string | null;
+      requestId?: string | null;
+    }>("ai_permission_check", {
+      session: params.session,
+      tool: params.tool,
+      command: params.command ?? null,
+      path: params.path ?? null,
+      cwd: params.cwd ?? null,
+    }),
+  aiPermissionResolve: (params: {
+    session: string;
+    requestId: string;
+    choice: "allow_once" | "always_allow" | "deny";
+  }) =>
+    invoke<{
+      decision: "allow" | "deny";
+      approvalId?: string | null;
+      reason?: string | null;
+    }>("ai_permission_resolve", {
+      session: params.session,
+      requestId: params.requestId,
+      choice: params.choice,
+    }),
+  aiPermissionRules: (session: string) =>
+    invoke<Array<{ tool: string; key: string }>>("ai_permission_rules", {
+      session,
+    }),
+  aiReadFile: (
+    path: string,
+    session: string,
+    approvalId?: string | null,
+    force?: boolean,
+  ) =>
+    invoke<ReadResult>("ai_read_file", {
+      path,
+      workspace: currentWorkspaceEnv(),
+      force: force ?? null,
+      session,
+      approvalId: approvalId ?? null,
+    }),
+  aiReadDir: (path: string, session: string, approvalId?: string | null) =>
+    invoke<DirEntry[]>("ai_read_dir", {
+      path,
+      showHidden: false,
+      gitDecorations: null,
+      workspace: currentWorkspaceEnv(),
+      session,
+      approvalId: approvalId ?? null,
+    }),
+  aiWriteFile: (
+    path: string,
+    content: string,
+    session: string,
+    approvalId?: string | null,
+  ) =>
     invoke<number>("ai_write_file", {
       path,
       content,
       session,
+      approvalId: approvalId ?? null,
       workspace: currentWorkspaceEnv(),
     }),
-  aiCreateFile: (path: string, session: string) =>
+  aiCreateFile: (
+    path: string,
+    session: string,
+    approvalId?: string | null,
+  ) =>
     invoke<void>("ai_create_file", {
       path,
       session,
+      approvalId: approvalId ?? null,
       workspace: currentWorkspaceEnv(),
     }),
-  aiCreateDir: (path: string, session: string) =>
+  aiCreateDir: (
+    path: string,
+    session: string,
+    approvalId?: string | null,
+  ) =>
     invoke<void>("ai_create_dir", {
       path,
       session,
+      approvalId: approvalId ?? null,
       workspace: currentWorkspaceEnv(),
     }),
   // Agent shell surface. Same native plan-mode gate as the write commands,
@@ -195,6 +270,7 @@ export const native = {
     cwd: string | null | undefined,
     timeoutSecs: number | undefined,
     session: string,
+    approvalId?: string | null,
   ) =>
     invoke<{
       stdout: string;
@@ -209,6 +285,7 @@ export const native = {
         command,
         cwd: cwd ?? null,
         timeoutSecs: timeoutSecs ?? null,
+        approvalId: approvalId ?? null,
       },
       session,
       workspace: currentWorkspaceEnv(),
@@ -217,11 +294,13 @@ export const native = {
     command: string,
     cwd: string | null | undefined,
     session: string,
+    approvalId?: string | null,
   ) =>
     invoke<number>("ai_shell_bg_spawn", {
       command,
       cwd: cwd ?? null,
       session,
+      approvalId: approvalId ?? null,
       workspace: currentWorkspaceEnv(),
     }),
   canonicalize: (path: string) =>

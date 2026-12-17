@@ -1,7 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { ensureAiSession } from "../lib/agentSession";
 import { native } from "../lib/native";
+import { gateTool, needsPermission } from "../lib/permission";
 import { checkWritableCanonical } from "../lib/security";
 import { newQueuedEditId, usePlanStore } from "../store/planStore";
 import { resolvePath, type ToolContext } from "./context";
@@ -21,6 +21,8 @@ async function applyEdits(
   edits: { old_string: string; new_string: string; replace_all?: boolean }[],
   kind: "edit" | "multi_edit",
   readCache: Map<string, { size: number; hash: number }>,
+  session: string,
+  approvalId: string | undefined,
 ): Promise<EditResult> {
   const r = await native.readFile(abs);
   if (r.kind === "binary")
@@ -104,10 +106,8 @@ async function applyEdits(
     };
   }
 
-  const session = await ensureAiSession();
-  if (!session) return { error: "agent session unavailable", path: abs };
   try {
-    await native.aiWriteFile(abs, content, session);
+    await native.aiWriteFile(abs, content, session, approvalId);
     readCache.set(abs, { size: content.length, hash: djb2(content) });
     return {
       ok: true,
@@ -133,8 +133,19 @@ export function buildEditTools(ctx: ToolContext) {
         new_string: z.string().describe("Replacement substring."),
         replace_all: z.boolean().optional(),
       }),
-      needsApproval: true,
-      execute: async ({ path, old_string, new_string, replace_all }) => {
+      needsApproval: (input, options) => {
+        const reqPath = resolvePath(input.path, ctx.getCwd());
+        return needsPermission(
+          ctx,
+          "write_file",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+      },
+      execute: async (
+        { path, old_string, new_string, replace_all },
+        options,
+      ) => {
         const reqPath = resolvePath(path, ctx.getCwd());
         const safety = await checkWritableCanonical(reqPath, native.canonicalize);
         if (!safety.ok) return { error: safety.reason, path: reqPath };
@@ -146,11 +157,30 @@ export function buildEditTools(ctx: ToolContext) {
             path: abs,
           };
         }
+        if (!usePlanStore.getState().active) {
+          const gate = await gateTool(
+            ctx,
+            "write_file",
+            { path: reqPath },
+            options?.toolCallId,
+          );
+          if (!gate.ok) return { error: gate.error, path: abs };
+          return applyEdits(
+            abs,
+            [{ old_string, new_string, replace_all }],
+            "edit",
+            ctx.readCache,
+            gate.session,
+            gate.approvalId,
+          );
+        }
         return applyEdits(
           abs,
           [{ old_string, new_string, replace_all }],
           "edit",
           ctx.readCache,
+          "",
+          undefined,
         );
       },
     }),
@@ -170,8 +200,16 @@ export function buildEditTools(ctx: ToolContext) {
           )
           .min(1),
       }),
-      needsApproval: true,
-      execute: async ({ path, edits }) => {
+      needsApproval: (input, options) => {
+        const reqPath = resolvePath(input.path, ctx.getCwd());
+        return needsPermission(
+          ctx,
+          "write_file",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+      },
+      execute: async ({ path, edits }, options) => {
         const reqPath = resolvePath(path, ctx.getCwd());
         const safety = await checkWritableCanonical(reqPath, native.canonicalize);
         if (!safety.ok) return { error: safety.reason, path: reqPath };
@@ -183,7 +221,31 @@ export function buildEditTools(ctx: ToolContext) {
             path: abs,
           };
         }
-        return applyEdits(abs, edits, "multi_edit", ctx.readCache);
+        if (!usePlanStore.getState().active) {
+          const gate = await gateTool(
+            ctx,
+            "write_file",
+            { path: reqPath },
+            options?.toolCallId,
+          );
+          if (!gate.ok) return { error: gate.error, path: abs };
+          return applyEdits(
+            abs,
+            edits,
+            "multi_edit",
+            ctx.readCache,
+            gate.session,
+            gate.approvalId,
+          );
+        }
+        return applyEdits(
+          abs,
+          edits,
+          "multi_edit",
+          ctx.readCache,
+          "",
+          undefined,
+        );
       },
     }),
   } as const;

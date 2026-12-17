@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { native } from "../lib/native";
+import { gateTool, needsPermission } from "../lib/permission";
 import { checkReadable, checkReadableCanonical } from "../lib/security";
 import { resolvePath, type ToolContext } from "./context";
 
@@ -68,13 +69,20 @@ export function buildSearchTools(ctx: ToolContext) {
         case_insensitive: z.boolean().optional(),
         max_results: z.number().int().min(1).max(500).optional(),
       }),
-      execute: async ({
-        pattern,
-        root,
-        glob,
-        case_insensitive,
-        max_results,
-      }) => {
+      needsApproval: (input, options) => {
+        const r = resolveRoot(input.root, ctx);
+        if (!r.ok) return false;
+        return needsPermission(
+          ctx,
+          "grep",
+          { path: r.path },
+          options?.toolCallId,
+        );
+      },
+      execute: async (
+        { pattern, root, glob, case_insensitive, max_results },
+        options,
+      ) => {
         const r = resolveRoot(root, ctx);
         if (!r.ok) return { error: r.error };
         const safety = await checkReadableCanonical(
@@ -83,6 +91,13 @@ export function buildSearchTools(ctx: ToolContext) {
         );
         if (!safety.ok) return { error: safety.reason, root: r.path };
         r.path = safety.canonical;
+        const gate = await gateTool(
+          ctx,
+          "grep",
+          { path: r.path },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error, root: r.path };
         const cap = Math.min(max_results ?? 30, 500);
         try {
           const res = await native.grep({
@@ -120,7 +135,17 @@ export function buildSearchTools(ctx: ToolContext) {
         root: z.string().optional(),
         max_results: z.number().int().min(1).max(2000).optional(),
       }),
-      execute: async ({ pattern, root, max_results }) => {
+      needsApproval: (input, options) => {
+        const r = resolveRoot(input.root, ctx);
+        if (!r.ok) return false;
+        return needsPermission(
+          ctx,
+          "glob",
+          { path: r.path },
+          options?.toolCallId,
+        );
+      },
+      execute: async ({ pattern, root, max_results }, options) => {
         const r = resolveRoot(root, ctx);
         if (!r.ok) return { error: r.error };
         const safety = await checkReadableCanonical(
@@ -129,6 +154,13 @@ export function buildSearchTools(ctx: ToolContext) {
         );
         if (!safety.ok) return { error: safety.reason, root: r.path };
         r.path = safety.canonical;
+        const gate = await gateTool(
+          ctx,
+          "glob",
+          { path: r.path },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error, root: r.path };
         try {
           const res = await native.glob({
             pattern,

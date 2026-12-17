@@ -1,7 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { ensureAiSession } from "../lib/agentSession";
 import { native } from "../lib/native";
+import { gateTool, needsPermission } from "../lib/permission";
 import {
   checkReadableCanonical,
   checkWritableCanonical,
@@ -42,13 +42,29 @@ export function buildFsTools(ctx: ToolContext) {
           .optional()
           .describe("Max lines to return. Default 2000."),
       }),
-      execute: async ({ path, offset, limit }) => {
+      needsApproval: (input, options) => {
+        const reqPath = resolvePath(input.path, ctx.getCwd());
+        return needsPermission(
+          ctx,
+          "read_file",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+      },
+      execute: async ({ path, offset, limit }, options) => {
         const reqPath = resolvePath(path, ctx.getCwd());
         const safety = await checkReadableCanonical(reqPath, native.canonicalize);
         if (!safety.ok) return { error: safety.reason, path: reqPath };
         const abs = safety.canonical;
+        const gate = await gateTool(
+          ctx,
+          "read_file",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error, path: abs };
         try {
-          const r = await native.readFile(abs);
+          const r = await native.aiReadFile(abs, gate.session, gate.approvalId);
           if (r.kind === "binary")
             return { error: "binary file refused", path: abs, size: r.size };
           if (r.kind === "toolarge")
@@ -118,13 +134,29 @@ export function buildFsTools(ctx: ToolContext) {
           .string()
           .describe("Absolute path, or relative to the active terminal cwd."),
       }),
-      execute: async ({ path }) => {
+      needsApproval: (input, options) => {
+        const reqPath = resolvePath(input.path, ctx.getCwd());
+        return needsPermission(
+          ctx,
+          "list_directory",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+      },
+      execute: async ({ path }, options) => {
         const reqPath = resolvePath(path, ctx.getCwd());
         const safety = await checkReadableCanonical(reqPath, native.canonicalize);
         if (!safety.ok) return { error: safety.reason, path: reqPath };
         const abs = safety.canonical;
+        const gate = await gateTool(
+          ctx,
+          "list_directory",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error, path: abs };
         try {
-          const entries = await native.readDir(abs);
+          const entries = await native.aiReadDir(abs, gate.session, gate.approvalId);
           return {
             path: abs,
             // Names are the only thing a listing exposes, so keeping
@@ -146,8 +178,16 @@ export function buildFsTools(ctx: ToolContext) {
         path: z.string(),
         content: z.string(),
       }),
-      needsApproval: true,
-      execute: async ({ path, content }) => {
+      needsApproval: (input, options) => {
+        const reqPath = resolvePath(input.path, ctx.getCwd());
+        return needsPermission(
+          ctx,
+          "write_file",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+      },
+      execute: async ({ path, content }, options) => {
         const reqPath = resolvePath(path, ctx.getCwd());
         const safety = await checkWritableCanonical(reqPath, native.canonicalize);
         if (!safety.ok) return { error: safety.reason, path: reqPath };
@@ -177,10 +217,20 @@ export function buildFsTools(ctx: ToolContext) {
           };
         }
 
-        const session = await ensureAiSession();
-        if (!session) return { error: "agent session unavailable", path: abs };
+        const gate = await gateTool(
+          ctx,
+          "write_file",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error, path: abs };
         try {
-          await native.aiWriteFile(abs, content, session);
+          await native.aiWriteFile(
+            abs,
+            content,
+            gate.session,
+            gate.approvalId,
+          );
           ctx.readCache.set(abs, { size: content.length, hash: djb2(content) });
           return { path: abs, bytesWritten: content.length, ok: true };
         } catch (e) {
@@ -195,8 +245,16 @@ export function buildFsTools(ctx: ToolContext) {
       inputSchema: z.object({
         path: z.string(),
       }),
-      needsApproval: true,
-      execute: async ({ path }) => {
+      needsApproval: (input, options) => {
+        const reqPath = resolvePath(input.path, ctx.getCwd());
+        return needsPermission(
+          ctx,
+          "create_directory",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+      },
+      execute: async ({ path }, options) => {
         const reqPath = resolvePath(path, ctx.getCwd());
         const safety = await checkWritableCanonical(reqPath, native.canonicalize);
         if (!safety.ok) return { error: safety.reason, path: reqPath };
@@ -213,10 +271,15 @@ export function buildFsTools(ctx: ToolContext) {
           });
           return { path: abs, queued_for_plan_review: true, ok: true };
         }
-        const session = await ensureAiSession();
-        if (!session) return { error: "agent session unavailable", path: abs };
+        const gate = await gateTool(
+          ctx,
+          "create_directory",
+          { path: reqPath },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error, path: abs };
         try {
-          await native.aiCreateDir(abs, session);
+          await native.aiCreateDir(abs, gate.session, gate.approvalId);
           return { path: abs, ok: true };
         } catch (e) {
           return { error: String(e), path: abs };

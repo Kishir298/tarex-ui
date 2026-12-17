@@ -13,11 +13,14 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ToolUIPart } from "ai";
 import { memo } from "react";
+import { pendingPermissionReason } from "../lib/permission";
+
+export type PermissionChoice = "allow_once" | "always_allow" | "deny";
 
 type Props = {
   part: Extract<ToolUIPart, { state: "approval-requested" }>;
   toolName: string;
-  onRespond: (approved: boolean) => void;
+  onRespond: (choice: PermissionChoice) => void;
 };
 
 const TOOL_META: Record<string, { label: string; icon: typeof FilePlusIcon }> =
@@ -35,6 +38,8 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
   const label = meta?.label ?? toolName;
   const Icon = meta?.icon ?? ToolsIcon;
   const input = part.input as Record<string, unknown>;
+  const toolCallId = (part as { toolCallId?: string }).toolCallId;
+  const reason = pendingPermissionReason(toolCallId);
 
   return (
     <div className="rounded-lg border border-border bg-card shadow-sm">
@@ -50,19 +55,24 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
           {label}
         </span>
         <span className="ml-auto text-[10px] text-muted-foreground">
-          needs approval
+          needs permission
         </span>
       </div>
 
       <div className="px-3 py-2.5">
         <PreviewBlock toolName={toolName} input={input} />
+        {reason && (
+          <p className="mt-2 text-[10.5px] leading-relaxed text-amber-600 dark:text-amber-400">
+            {reason}
+          </p>
+        )}
       </div>
 
       <div className="flex items-center justify-end gap-1.5 border-t border-border/60 px-3 py-2">
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => onRespond(false)}
+          onClick={() => onRespond("deny")}
           className="h-7 gap-1.5 text-[11px]"
         >
           <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
@@ -70,12 +80,20 @@ function AiToolApprovalImpl({ part, toolName, onRespond }: Props) {
         </Button>
         <Button
           size="sm"
+          variant="secondary"
+          onClick={() => onRespond("always_allow")}
+          className="h-7 gap-1.5 text-[11px]"
+        >
+          Always allow
+        </Button>
+        <Button
+          size="sm"
           variant="default"
-          onClick={() => onRespond(true)}
+          onClick={() => onRespond("allow_once")}
           className="h-7 gap-1.5 text-[11px]"
         >
           <HugeiconsIcon icon={Tick02Icon} size={12} strokeWidth={2} />
-          Approve
+          Allow once
         </Button>
       </div>
     </div>

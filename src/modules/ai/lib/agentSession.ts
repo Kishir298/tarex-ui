@@ -2,29 +2,37 @@ import { native } from "./native";
 import { usePlanStore } from "../store/planStore";
 
 /**
- * Agent session token, minted once per app run by Rust.
+ * Agent session tokens, one per immutable workspace root.
  *
- * Every agent write carries it so Rust can tell an agent mutation apart from
- * the user's own editor saves and refuse it while plan mode is on. Creating
+ * Rust binds each token to the canonical directory the session was launched
+ * in and returns the same permission decision to every tool call. Creating
  * the token also pushes the renderer's plan-mode flag across, which heals the
  * one desync a webview reload can leave behind (Rust outlives the renderer).
  */
-let token: string | null = null;
-let inflight: Promise<string | null> | null = null;
+const tokens = new Map<string, Promise<string | null>>();
 
-export function ensureAiSession(): Promise<string | null> {
-  if (token) return Promise.resolve(token);
+function scopeKey(workspaceRoot: string | null | undefined): string {
+  const trimmed = (workspaceRoot ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed.replace(/[\\/]+$/, "") || trimmed;
+}
+
+export function ensureAiSession(
+  workspaceRoot?: string | null,
+): Promise<string | null> {
+  const key = scopeKey(workspaceRoot);
+  let inflight = tokens.get(key);
   if (!inflight) {
     inflight = native
-      .aiSessionCreate()
+      .aiSessionCreate(workspaceRoot?.trim() || null)
       .then((issued) => {
-        token = issued;
         return syncPlanMode(issued);
       })
-      .catch(() => null)
-      .finally(() => {
-        inflight = null;
+      .catch(() => {
+        tokens.delete(key);
+        return null;
       });
+    tokens.set(key, inflight);
   }
   return inflight;
 }
@@ -39,8 +47,7 @@ async function syncPlanMode(session: string): Promise<string> {
   return session;
 }
 
-/** Test hook — drops the cached token so the next call mints a new one. */
+/** Test hook — drops every cached token so the next call mints a new one. */
 export function resetAiSession(): void {
-  token = null;
-  inflight = null;
+  tokens.clear();
 }

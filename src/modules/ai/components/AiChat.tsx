@@ -48,7 +48,8 @@ import type {
   UIMessagePart,
 } from "ai";
 import { memo, useCallback, useMemo } from "react";
-import { AiToolApproval } from "./AiToolApproval";
+import { AiToolApproval, type PermissionChoice } from "./AiToolApproval";
+import { resolvePermission } from "../lib/permission";
 
 function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];
@@ -671,7 +672,12 @@ const RenderedTool = memo(function RenderedTool({
       <AiToolApproval
         part={part as Extract<ToolUIPart, { state: "approval-requested" }>}
         toolName={toolName}
-        onRespond={(approved) => {
+        onRespond={async (choice: PermissionChoice) => {
+          const toolCallId = (part as { toolCallId?: string }).toolCallId;
+          const approved =
+            choice === "deny"
+              ? (await resolvePermission(toolCallId, choice), false)
+              : await resolvePermission(toolCallId, choice);
           recordToolApproval(toolName, approved, part.approval.id);
           onApproval(part.approval.id, approved);
         }}

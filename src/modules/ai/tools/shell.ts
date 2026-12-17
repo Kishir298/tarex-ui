@@ -1,7 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { ensureAiSession } from "../lib/agentSession";
 import { native } from "../lib/native";
+import { gateTool, needsPermission } from "../lib/permission";
 import { checkShellCommand } from "../lib/security";
 import {
   getSessionShell,
@@ -20,14 +20,26 @@ export function buildShellTools(ctx: ToolContext) {
         command: z.string(),
         timeout_secs: z.number().int().min(1).max(300).optional(),
       }),
-      needsApproval: true,
-      execute: async ({ command, timeout_secs }) => {
+      needsApproval: (input, options) =>
+        needsPermission(
+          ctx,
+          "shell",
+          { command: input.command },
+          options?.toolCallId,
+        ),
+      execute: async ({ command, timeout_secs }, options) => {
         const safety = checkShellCommand(command);
         if (!safety.ok) return { error: safety.reason };
         const sid = ctx.getSessionId();
         if (!sid) return { error: "no active chat session" };
-        const session = await ensureAiSession();
-        if (!session) return { error: "agent session unavailable" };
+        const gate = await gateTool(
+          ctx,
+          "shell",
+          { command },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error };
+        const { session, approvalId } = gate;
         try {
           const cwd = ctx.getCwd();
           const shellId = await getSessionShell(
@@ -41,6 +53,7 @@ export function buildShellTools(ctx: ToolContext) {
             cwd,
             timeout_secs,
             session,
+            approvalId,
           );
           return {
             command,
@@ -64,18 +77,31 @@ export function buildShellTools(ctx: ToolContext) {
         command: z.string(),
         cwd: z.string().nullable().optional(),
       }),
-      needsApproval: true,
-      execute: async ({ command, cwd }) => {
+      needsApproval: (input, options) =>
+        needsPermission(
+          ctx,
+          "shell",
+          { command: input.command },
+          options?.toolCallId,
+        ),
+      execute: async ({ command, cwd }, options) => {
         const safety = checkShellCommand(command);
         if (!safety.ok) return { error: safety.reason };
         const effectiveCwd = cwd ?? ctx.getCwd();
-        const session = await ensureAiSession();
-        if (!session) return { error: "agent session unavailable" };
+        const gate = await gateTool(
+          ctx,
+          "shell",
+          { command },
+          options?.toolCallId,
+        );
+        if (!gate.ok) return { error: gate.error };
+        const { session, approvalId } = gate;
         try {
           const handle = await native.aiShellBgSpawn(
             command,
             effectiveCwd,
             session,
+            approvalId,
           );
           return { handle, command, cwd: effectiveCwd, ok: true };
         } catch (e) {

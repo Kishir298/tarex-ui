@@ -210,25 +210,86 @@ export function isHtmlPath(path: string | null): boolean {
   return /\.html?$/i.test(path);
 }
 
-/** Renders the design as standalone HTML for the preview iframe. */
+/** Generated component code file shared with the code editor. */
+export const DESIGN_CODE_FILE = "design.generated.html";
+
+function unescapeHtml(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+/** Renders the design as standalone HTML for the preview iframe and code editor. */
 export function designToHtml(doc: DesignDocument): string {
   const parts = doc.elements.map((el) => {
     const base = `position:absolute;left:${el.x}px;top:${el.y}px;width:${el.width}px;height:${el.height}px;box-sizing:border-box;font-family:system-ui,sans-serif;font-size:${el.fontSize}px;color:${escapeHtml(el.color)};background:${escapeHtml(el.background)};`;
     const label = escapeHtml(el.label);
+    const meta = ` data-tarex-id="${escapeHtml(el.id)}" data-tarex-kind="${el.kind}" data-tarex-label="${label}"`;
     switch (el.kind) {
       case "button":
-        return `<button style="${base}border:0;border-radius:8px;cursor:pointer;">${label}</button>`;
+        return `<button${meta} style="${base}border:0;border-radius:8px;cursor:pointer;">${label}</button>`;
       case "input":
-        return `<input style="${base}border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;" value="${label}" readonly />`;
+        return `<input${meta} style="${base}border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;" value="${label}" readonly />`;
       case "image":
-        return `<div style="${base}display:flex;align-items:center;justify-content:center;border:1px dashed #9ca3af;border-radius:6px;">${label}</div>`;
+        return `<div${meta} style="${base}display:flex;align-items:center;justify-content:center;border:1px dashed #9ca3af;border-radius:6px;">${label}</div>`;
       case "container":
-        return `<div style="${base}border:1px solid #e5e7eb;border-radius:8px;padding:8px;">${label}</div>`;
+        return `<div${meta} style="${base}border:1px solid #e5e7eb;border-radius:8px;padding:8px;">${label}</div>`;
       default:
-        return `<div style="${base}white-space:pre-wrap;overflow:hidden;">${label}</div>`;
+        return `<div${meta} style="${base}white-space:pre-wrap;overflow:hidden;">${label}</div>`;
     }
   });
-  return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;background:${escapeHtml(doc.background)};"><div style="position:relative;width:${doc.width}px;height:${doc.height}px;overflow:hidden;">${parts.join("")}</div></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;background:${escapeHtml(doc.background)};"><div data-tarex-canvas="1" style="position:relative;width:${doc.width}px;height:${doc.height}px;overflow:hidden;">${parts.join("")}</div></body></html>`;
+}
+
+function styleNumber(style: string, key: string): number | null {
+  const match = style.match(new RegExp(`${key}:\\s*(-?\\d+(?:\\.\\d+)?)px`));
+  return match ? Number(match[1]) : null;
+}
+
+function styleValue(style: string, key: string): string | null {
+  const match = style.match(new RegExp(`${key}:\\s*([^;]+)`));
+  return match ? unescapeHtml(match[1].trim()) : null;
+}
+
+/** Parses generated component code back into a design. Pure. */
+export function codeToDesign(html: string): DesignDocument | null {
+  if (!html.includes("data-tarex-canvas")) return null;
+  const canvas = html.match(
+    /<div[^>]*data-tarex-canvas="1"[^>]*style="([^"]*)"/,
+  );
+  if (!canvas) return null;
+  const width = styleNumber(canvas[1], "width") ?? CANVAS_WIDTH;
+  const height = styleNumber(canvas[1], "height") ?? CANVAS_HEIGHT;
+  const body = html.match(/<body[^>]*style="([^"]*)"/);
+  const background = body
+    ? (styleValue(body[1], "background") ?? "#ffffff")
+    : "#ffffff";
+  const elements: DesignElement[] = [];
+  const pattern =
+    /<(?:button|input|div)\s+data-tarex-id="([^"]*)"\s+data-tarex-kind="([^"]*)"\s+data-tarex-label="([^"]*)"\s+style="([^"]*)"/g;
+  for (const match of html.matchAll(pattern)) {
+    const kind = ELEMENT_PALETTE.some((entry) => entry.kind === match[2])
+      ? (match[2] as ElementKind)
+      : null;
+    if (!kind) continue;
+    const style = match[4];
+    elements.push({
+      id: unescapeHtml(match[1]),
+      kind,
+      label: unescapeHtml(match[3]),
+      x: styleNumber(style, "left") ?? 0,
+      y: styleNumber(style, "top") ?? 0,
+      width: styleNumber(style, "width") ?? 120,
+      height: styleNumber(style, "height") ?? 40,
+      background: styleValue(style, "background") ?? "transparent",
+      color: styleValue(style, "color") ?? "#111827",
+      fontSize: styleNumber(style, "font-size") ?? 14,
+    });
+  }
+  return { width, height, background, elements };
 }
 
 export type DesignHistory = {

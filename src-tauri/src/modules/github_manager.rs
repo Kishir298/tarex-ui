@@ -195,6 +195,7 @@ fn write_repos(app: &tauri::AppHandle, repos: &ReposFile) -> Result<(), String> 
 /// Documents/GitHub exists as soon as an account connects.
 fn github_folder() -> Result<PathBuf, String> {
     let docs = dirs::document_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Documents")))
         .ok_or_else(|| "the Documents folder is not available on this system".to_string())?;
     let root = docs.join("GitHub");
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;

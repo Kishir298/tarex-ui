@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  codeToDesign,
   commitHistory,
   createElement,
   createHistory,
@@ -68,5 +69,28 @@ describe("developer design model", () => {
     const html = designToHtml(doc);
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("round-trips design through generated code", () => {
+    const doc = defaultDesign();
+    doc.elements = [
+      { ...createElement("button", 12, 34), label: 'Click "me" & go' },
+      { ...createElement("input", 0, 0), label: "Name" },
+    ];
+    const parsed = codeToDesign(designToHtml(doc));
+    expect(parsed).toEqual(doc);
+  });
+
+  it("applies visual edits made in the generated code", () => {
+    const doc = defaultDesign();
+    doc.elements = [{ ...createElement("text", 10, 20), label: "Hello" }];
+    const html = designToHtml(doc).replace("left:10px", "left:90px");
+    const parsed = codeToDesign(html);
+    expect(parsed?.elements[0].x).toBe(90);
+    expect(parsed?.elements[0].label).toBe("Hello");
+  });
+
+  it("rejects files that are not generated designs", () => {
+    expect(codeToDesign("<html><body>plain page</body></html>")).toBeNull();
   });
 });

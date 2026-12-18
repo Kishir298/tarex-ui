@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CodeWorkspace } from "./CodeWorkspace";
 import {
+  DESIGN_CODE_FILE,
+  codeToDesign,
   commitHistory,
   createHistory,
   type DesignDocument,
@@ -162,7 +164,10 @@ export function DeveloperWorkbench() {
   const forceCloseRef = useRef(false);
 
   const designPath = status ? joinPath(status.root, DESIGN_FILE) : null;
+  const designCodePath = status ? joinPath(status.root, DESIGN_CODE_FILE) : null;
   const design = history.present;
+  const designRef = useRef(design);
+  designRef.current = design;
 
   const loadStatus = useCallback(async () => {
     try {
@@ -243,7 +248,7 @@ export function DeveloperWorkbench() {
     };
   }, [status?.exists, status?.root, designPath, designLoaded]);
 
-  // Persist the design after edits settle.
+  // Persist the design and its generated component code after edits settle.
   useEffect(() => {
     if (!designPath || !designLoaded || !status?.exists) return;
     const timer = window.setTimeout(() => {
@@ -253,9 +258,17 @@ export function DeveloperWorkbench() {
         workspace: null,
         source: "developer",
       }).catch((cause) => setError(String(cause)));
+      if (designCodePath) {
+        invoke("fs_write_file", {
+          path: designCodePath,
+          content: designToHtml(design),
+          workspace: null,
+          source: "developer",
+        }).catch((cause) => setError(String(cause)));
+      }
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [design, designPath, designLoaded, status?.exists]);
+  }, [design, designPath, designCodePath, designLoaded, status?.exists]);
 
   const openFile = useCallback(async (path: string) => {
     try {
@@ -320,6 +333,23 @@ export function DeveloperWorkbench() {
           // Ignore a transient partial write.
         }
       }
+      if (designCodePath && paths.some((p) => p.replace(/\\/g, "/") === designCodePath.replace(/\\/g, "/"))) {
+        // Code edits to the generated component update the graphical editor.
+        try {
+          const result = await invoke<{ kind: string; content?: string }>("fs_read_file", {
+            path: designCodePath,
+            workspace: null,
+          });
+          if (result.kind === "text" && result.content) {
+            const parsed = codeToDesign(result.content);
+            if (parsed && JSON.stringify(parsed) !== JSON.stringify(designRef.current)) {
+              setHistory((current) => commitHistory(current, parsed));
+            }
+          }
+        } catch {
+          // Ignore a transient partial write.
+        }
+      }
       if (filePath && !fileDirtyRef.current) {
         const normalized = filePath.replace(/\\/g, "/");
         if (paths.some((p) => p.replace(/\\/g, "/") === normalized)) {
@@ -346,7 +376,7 @@ export function DeveloperWorkbench() {
       for (const off of unlisteners) off();
       void invoke("fs_watch_remove", { paths: [root], workspace: null }).catch(() => {});
     };
-  }, [status?.exists, status?.root, designPath, filePath]);
+  }, [status?.exists, status?.root, designPath, designCodePath, filePath]);
 
   // Load a saved GitHub token for the pull request form.
   useEffect(() => {
@@ -678,8 +708,20 @@ export function DeveloperWorkbench() {
 
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
             <section className="flex min-h-[320px] flex-col rounded-lg border border-border/60 bg-card/30 p-3">
-              <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                Graphical editor
+              <div className="mb-2 flex items-center gap-2">
+                <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Graphical editor
+                </div>
+                {designCodePath ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="ml-auto"
+                    onClick={() => void openFile(designCodePath)}
+                  >
+                    Edit generated code
+                  </Button>
+                ) : null}
               </div>
               <GraphicalEditor
                 doc={design}

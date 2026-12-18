@@ -407,10 +407,60 @@ export class TarexLspClient extends LanguageServerClient {
   protected override getInitializeParams() {
     const params = super.getInitializeParams();
     params.processId = TarexLspClient.hostPid;
-    params.capabilities.textDocument = {
-      ...params.capabilities.textDocument,
+    const capabilities = params.capabilities as Record<string, unknown>;
+    const textDocument = (capabilities.textDocument ?? {}) as Record<
+      string,
+      unknown
+    >;
+    capabilities.textDocument = {
+      ...textDocument,
       publishDiagnostics: { relatedInformation: true },
       references: { dynamicRegistration: false },
+      declaration: { linkSupport: true },
+      definition: { linkSupport: true },
+      implementation: { linkSupport: true },
+      typeDefinition: { linkSupport: true },
+      documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+      signatureHelp: {
+        signatureInformation: {
+          documentationFormat: ["markdown", "plaintext"],
+          parameterInformation: { labelOffsetSupport: true },
+        },
+      },
+      documentLink: { tooltipSupport: false },
+      inlayHint: { resolveSupport: { properties: [] } },
+      callHierarchy: {},
+      typeHierarchy: {},
+      semanticTokens: {
+        requests: { full: true },
+        tokenTypes: [],
+        tokenModifiers: [],
+        formats: ["relative"],
+        overlappingTokenSupport: false,
+        multilineTokenSupport: false,
+      },
+      codeAction: {
+        codeActionLiteralSupport: {
+          codeActionKind: {
+            valueSet: [
+              "quickfix",
+              "refactor",
+              "refactor.extract",
+              "refactor.extract.function",
+              "refactor.extract.method",
+              "refactor.extract.constant",
+              "refactor.extract.variable",
+              "source",
+              "source.organizeImports",
+            ],
+          },
+        },
+      },
+    };
+    const workspace = (capabilities.workspace ?? {}) as Record<string, unknown>;
+    capabilities.workspace = {
+      ...workspace,
+      symbol: {},
     };
     return params;
   }
@@ -422,6 +472,27 @@ export class TarexLspClient extends LanguageServerClient {
   }): Promise<LspLocation[] | null> {
     return this.raw.request("textDocument/references", params, 10_000) as
       Promise<LspLocation[] | null>;
+  }
+
+  /// Generic request for capabilities the library does not wrap. Returns null
+  /// when the server does not support the method or answers with an error.
+  async rawRequest<T = unknown>(
+    method: string,
+    params: unknown,
+    timeout = 10_000,
+  ): Promise<T | null> {
+    if (!this.ready) return null;
+    try {
+      return (await this.raw.request(method, params, timeout)) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  supports(capability: string): boolean {
+    if (!this.ready) return false;
+    const caps = this.capabilities as Record<string, unknown> | undefined;
+    return Boolean(caps?.[capability]);
   }
 
   textDocumentDidClose(uri: string): void {

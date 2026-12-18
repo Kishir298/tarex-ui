@@ -119,16 +119,19 @@ export async function acquireDocExtension(
   const uri = pathToFileUri(path);
   const languageId = preset.languages[langId] ?? langId;
   const mod = await import("./client");
+  const extended = await import("./extended");
+  const interactions = {
+    client: managed.client,
+    documentUri: uri,
+    rootPath: managed.root.replace(/\\/g, "/"),
+    onExternal: (extUri: string, line: number) => {
+      const target = fileUriToPath(extUri);
+      if (target) getLspNavigator()?.openFile(target, line);
+    },
+  };
   const extension: Extension = [
-    mod.lspInteractions({
-      client: managed.client,
-      documentUri: uri,
-      rootPath: managed.root.replace(/\\/g, "/"),
-      onExternal: (extUri, line) => {
-        const target = fileUriToPath(extUri);
-        if (target) getLspNavigator()?.openFile(target, line);
-      },
-    }),
+    mod.lspInteractions(interactions),
+    extended.extendedLspInteractions(interactions),
     mod.languageServerWithTransport({
       client: managed.client,
       transport: managed.transport,

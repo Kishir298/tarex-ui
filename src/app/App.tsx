@@ -57,6 +57,7 @@ import {
   type SearchInlineHandle,
   type SearchTarget,
 } from "@/modules/header";
+import { autoPullFolder, autoSyncOnOpen } from "@/modules/github-manager";
 import { setLspNavigator } from "@/modules/lsp";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
@@ -377,6 +378,68 @@ export default function App() {
   );
 
   useWindowTitle(activeTab, explorerRoot);
+
+  const githubStartupSynced = useRef(false);
+  useEffect(() => {
+    if (!launchCwdResolved || githubStartupSynced.current) return;
+    githubStartupSynced.current = true;
+    void autoSyncOnOpen();
+  }, [launchCwdResolved]);
+
+  useEffect(() => {
+    if (!launchCwdResolved) return;
+    void autoPullFolder(explorerRoot);
+  }, [explorerRoot, launchCwdResolved]);
+
+  // Unfinished Developer work survives restarts. Offer to restore it instead of
+  // deleting it silently.
+  useEffect(() => {
+    if (!launchCwdResolved) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void invoke<{
+        exists: boolean;
+        windowOpen: boolean;
+        hasUndeployedChanges: boolean;
+        changedFiles: number;
+      } | null>("dev_codespace_status")
+        .then((status) => {
+          if (
+            cancelled ||
+            !status?.exists ||
+            status.windowOpen ||
+            !status.hasUndeployedChanges
+          ) {
+            return;
+          }
+          toast.warning("Unfinished development changes were found", {
+            description: `Tarex-UI (Developer) has ${status.changedFiles} changed file(s) that were not deployed. Restore them or discard the environment.`,
+            duration: 30000,
+            action: {
+              label: "Restore",
+              onClick: () => {
+                void invoke("dev_codespace_open_window")
+                  .then(() => toast.success("Developer environment restored"))
+                  .catch((error) => toast.error(String(error)));
+              },
+            },
+            cancel: {
+              label: "Discard",
+              onClick: () => {
+                void invoke("dev_codespace_close")
+                  .then(() => toast.success("Development environment discarded"))
+                  .catch((error) => toast.error(String(error)));
+              },
+            },
+          });
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [launchCwdResolved]);
 
   const openDeveloperEnvironment = useCallback(async () => {
     const source = explorerRoot ?? null;

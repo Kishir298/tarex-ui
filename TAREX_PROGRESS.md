@@ -689,7 +689,10 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       `pnpm test` 205 files passed, 1514 passed, 1 skipped; `pnpm build` pass;
       `pnpm size` pass; `node --test scripts/release.check.mjs` pass.
 - [x] Rust verification (WSL, 2026-12-18): `cargo check --locked` pass;
-      `github_manager` tests 6/6 pass; full suite and clippy results below.
+      `cargo fmt --check` pass; `cargo test --locked` pass (tarex lib 456
+      passed, 1 ignored; integration suites 29, 4, 2, 27, 3, 9, 7, 15, 10 all
+      passed; CLI and control-protocol suites passed); `cargo clippy
+      --all-targets --locked -- -D warnings` exit 0.
 - [ ] Limits: local edits to generated HTML only apply to the current file
       (edits to other files from code actions are skipped); linked editing,
       inline values (no DAP), server code lenses and server folding/selection

@@ -88,9 +88,7 @@ fn github_account_allowed(login: &str) -> bool {
         && login.len() <= 39
         && !login.starts_with('-')
         && !login.ends_with('-')
-        && login
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 fn account_allowed(account: &str) -> bool {

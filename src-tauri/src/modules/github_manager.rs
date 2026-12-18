@@ -19,9 +19,7 @@ use tauri::State;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
 use crate::modules::audit;
-use crate::modules::github::{
-    github_client, git_push_env, parse_github_remote, valid_segment,
-};
+use crate::modules::github::{git_push_env, github_client, parse_github_remote, valid_segment};
 use crate::modules::secrets::{self, SecretsState};
 use crate::modules::workspace::WorkspaceRegistry;
 
@@ -144,9 +142,7 @@ fn valid_login(login: &str) -> bool {
         && login.len() <= 39
         && !login.starts_with('-')
         && !login.ends_with('-')
-        && login
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 fn identity_key(account: &str, name: &str) -> String {
@@ -218,13 +214,7 @@ fn local_repo_path(login: &str, name: &str) -> Result<PathBuf, String> {
     Ok(account_folder(login)?.join(name))
 }
 
-fn register_path(
-    repos: &mut ReposFile,
-    identity: &str,
-    account: &str,
-    name: &str,
-    path: &Path,
-) {
+fn register_path(repos: &mut ReposFile, identity: &str, account: &str, name: &str, path: &Path) {
     let entry = repos
         .identities
         .entry(identity.to_string())
@@ -301,7 +291,11 @@ fn parse_ahead_behind(text: &str) -> (u64, u64) {
     (ahead, behind)
 }
 
-async fn api_get(client: &reqwest::Client, url: &str, token: &str) -> Result<serde_json::Value, String> {
+async fn api_get(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+) -> Result<serde_json::Value, String> {
     let response = client
         .get(url)
         .header("Accept", "application/vnd.github+json")
@@ -389,7 +383,11 @@ fn parse_repo_list(account: &str, value: &serde_json::Value) -> Vec<GithubRepoDt
         .collect()
 }
 
-async fn fetch_repos(client: &reqwest::Client, token: &str, login: &str) -> Result<Vec<GithubRepoDto>, String> {
+async fn fetch_repos(
+    client: &reqwest::Client,
+    token: &str,
+    login: &str,
+) -> Result<Vec<GithubRepoDto>, String> {
     let mut repos = Vec::new();
     for page in 1..=MAX_PAGES {
         let url = format!(
@@ -433,8 +431,8 @@ fn origin_identity(path: &Path) -> Option<(String, String)> {
 
 /// Fast-forward pull that reports conflicts instead of overwriting files.
 fn pull_inner(path: &Path, token: Option<&str>) -> Result<PullResult, String> {
-    let root = repo_root_for(path)
-        .ok_or_else(|| format!("{} is not a Git repository", path.display()))?;
+    let root =
+        repo_root_for(path).ok_or_else(|| format!("{} is not a Git repository", path.display()))?;
     let identity = origin_identity(&root).map(|(owner, name)| identity_key(&owner, &name));
     let porcelain = run_git(&root, &["status", "--porcelain"], None).unwrap_or_default();
     let local_changes = status_changes(&porcelain);
@@ -743,7 +741,11 @@ pub async fn github_manager_pull_path(
     let token = origin_identity(&root)
         .map(|(owner, _)| owner)
         .filter(|owner| accounts.accounts.iter().any(|item| &item.login == owner))
-        .and_then(|owner| secrets::internal_get(&app, secrets.inner(), &token_account(&owner)).ok().flatten());
+        .and_then(|owner| {
+            secrets::internal_get(&app, secrets.inner(), &token_account(&owner))
+                .ok()
+                .flatten()
+        });
     let result = pull_inner(&root, token.as_deref())?;
     if result.conflict {
         audit::record(
@@ -791,12 +793,13 @@ pub async fn github_manager_resolve_conflict(
     path: String,
     strategy: String,
 ) -> Result<PullResult, String> {
-    let root = repo_root_for(Path::new(&path))
-        .ok_or_else(|| "not a Git repository".to_string())?;
+    let root = repo_root_for(Path::new(&path)).ok_or_else(|| "not a Git repository".to_string())?;
     let (owner, name) = origin_identity(&root)
         .ok_or_else(|| "the repository has no GitHub origin remote".to_string())?;
     let identity = identity_key(&owner, &name);
-    let token = secrets::internal_get(&app, secrets.inner(), &token_account(&owner)).ok().flatten();
+    let token = secrets::internal_get(&app, secrets.inner(), &token_account(&owner))
+        .ok()
+        .flatten();
     if strategy == "keep_local" {
         audit::record(
             "github-manager",
@@ -844,11 +847,7 @@ pub async fn github_manager_resolve_conflict(
         &["reset", "--hard", &format!("origin/{branch}")],
         token.as_deref(),
     )?;
-    run_git(
-        &root,
-        &["clean", "-fd"],
-        token.as_deref(),
-    )?;
+    run_git(&root, &["clean", "-fd"], token.as_deref())?;
     audit::record(
         "github-manager",
         "allowed",
@@ -874,8 +873,8 @@ pub async fn github_manager_duplicate_repo(
     source_path: String,
     destination_parent: String,
 ) -> Result<RepoCopy, String> {
-    let source = fs::canonicalize(&source_path)
-        .map_err(|error| format!("{source_path}: {error}"))?;
+    let source =
+        fs::canonicalize(&source_path).map_err(|error| format!("{source_path}: {error}"))?;
     if !source.join(".git").is_dir() {
         return Err("the source folder is not a Git repository".into());
     }
@@ -896,9 +895,7 @@ pub async fn github_manager_duplicate_repo(
     let mut repos = read_repos(&app)?;
     let identity = find_identity_by_path(&repos, &source)
         .map(str::to_string)
-        .or_else(|| {
-            origin_identity(&source).map(|(owner, repo)| identity_key(&owner, &repo))
-        })
+        .or_else(|| origin_identity(&source).map(|(owner, repo)| identity_key(&owner, &repo)))
         .ok_or_else(|| "the repository has no GitHub identity".to_string())?;
     let (account, repo_name) = identity
         .split_once('/')
@@ -924,9 +921,7 @@ pub async fn github_manager_duplicate_repo(
 }
 
 #[tauri::command]
-pub async fn github_manager_identities(
-    app: tauri::AppHandle,
-) -> Result<Vec<IdentityDto>, String> {
+pub async fn github_manager_identities(app: tauri::AppHandle) -> Result<Vec<IdentityDto>, String> {
     let repos = read_repos(&app)?;
     let mut out: Vec<IdentityDto> = repos
         .identities

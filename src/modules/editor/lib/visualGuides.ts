@@ -1,4 +1,4 @@
-import { getIndentUnit, language, syntaxTree } from "@codemirror/language";
+import { language, syntaxTree } from "@codemirror/language";
 import {
   type EditorState,
   type Extension,
@@ -33,21 +33,6 @@ export function scanBrackets(
     }
   }
   return { marks, endDepth: depth };
-}
-
-export function leadingColumns(text: string, tabSize: number): number {
-  let columns = 0;
-  for (const ch of text) {
-    if (ch === " ") columns++;
-    else if (ch === "\t") columns += tabSize;
-    else break;
-  }
-  return columns;
-}
-
-export function indentGuideCount(columns: number, unit: number): number {
-  if (unit <= 0) return 0;
-  return Math.floor(columns / unit);
 }
 
 export type ColourLiteral = { from: number; to: number; value: string };
@@ -91,21 +76,6 @@ function colourSwatchLanguages(state: EditorState): boolean {
   return /css|html|vue|svelte|scss|sass|less|stylus/i.test(name);
 }
 
-const guideColours = new Map<number, Decoration>();
-function indentGuideDecoration(unit: number, count: number): Decoration {
-  const key = unit * 1000 + count;
-  const cached = guideColours.get(key);
-  if (cached) return cached;
-  const deco = Decoration.line({
-    attributes: {
-      class: "cm-tarex-indent-guides",
-      style: `background-image: repeating-linear-gradient(to right, transparent 0 calc(${unit}ch - 1px), var(--tarex-indent-guide) calc(${unit}ch - 1px) ${unit}ch); background-size: ${count * unit}ch 100%;`,
-    },
-  });
-  guideColours.set(key, deco);
-  return deco;
-}
-
 function visibleLines(view: EditorView): Array<{ from: number; text: string }> {
   const lines: Array<{ from: number; text: string }> = [];
   let last = -1;
@@ -122,39 +92,6 @@ function visibleLines(view: EditorView): Array<{ from: number; text: string }> {
   }
   return lines;
 }
-
-function buildIndentGuides(view: EditorView) {
-  const builder = new RangeSetBuilder<Decoration>();
-  const unit = getIndentUnit(view.state);
-  const tabSize = view.state.tabSize;
-  for (const line of visibleLines(view)) {
-    if (!line.text.trim()) continue;
-    const count = indentGuideCount(leadingColumns(line.text, tabSize), unit);
-    if (count > 0)
-      builder.add(line.from, line.from, indentGuideDecoration(unit, count));
-  }
-  return builder.finish();
-}
-
-const indentGuidesPlugin = ViewPlugin.fromClass(
-  class {
-    decorations: ReturnType<typeof buildIndentGuides>;
-    constructor(view: EditorView) {
-      this.decorations = buildIndentGuides(view);
-    }
-    update(update: ViewUpdate) {
-      if (
-        update.docChanged ||
-        update.viewportChanged ||
-        update.geometryChanged ||
-        syntaxTree(update.startState) !== syntaxTree(update.state)
-      ) {
-        this.decorations = buildIndentGuides(update.view);
-      }
-    }
-  },
-  { decorations: (plugin) => plugin.decorations },
-);
 
 function bracketColourClass(depth: number): string {
   return `cm-tarex-bracket-${depth % 4}`;
@@ -257,7 +194,7 @@ const colourSwatchPlugin = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-const visualGuidesTheme = EditorView.baseTheme({
+const visualDecorationsTheme = EditorView.baseTheme({
   ".cm-tarex-bracket-0": { color: "var(--tarex-bracket-0)" },
   ".cm-tarex-bracket-1": { color: "var(--tarex-bracket-1)" },
   ".cm-tarex-bracket-2": { color: "var(--tarex-bracket-2)" },
@@ -274,9 +211,8 @@ const visualGuidesTheme = EditorView.baseTheme({
   },
 });
 
-export const visualGuides: Extension = [
-  visualGuidesTheme,
-  indentGuidesPlugin,
+export const visualDecorations: Extension = [
+  visualDecorationsTheme,
   bracketColourPlugin,
   colourSwatchPlugin,
 ];

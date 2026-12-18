@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  findColourLiterals,
-  indentGuideCount,
-  leadingColumns,
-  scanBrackets,
-} from "./visualGuides";
+import { findColourLiterals, scanBrackets } from "./visualGuides";
 
 describe("scanBrackets", () => {
   it("marks nested pairs by depth", () => {
@@ -24,25 +19,6 @@ describe("scanBrackets", () => {
   it("never goes below zero and ignores other characters", () => {
     expect(scanBrackets(")").endDepth).toBe(0);
     expect(scanBrackets("abc").marks).toEqual([]);
-  });
-});
-
-describe("leadingColumns", () => {
-  it("counts spaces and expands tabs", () => {
-    expect(leadingColumns("    x", 4)).toBe(4);
-    expect(leadingColumns("\tx", 4)).toBe(4);
-    expect(leadingColumns(" \t x", 4)).toBe(6);
-    expect(leadingColumns("x", 4)).toBe(0);
-    expect(leadingColumns("", 4)).toBe(0);
-  });
-});
-
-describe("indentGuideCount", () => {
-  it("reports whole indent units only", () => {
-    expect(indentGuideCount(4, 2)).toBe(2);
-    expect(indentGuideCount(3, 2)).toBe(1);
-    expect(indentGuideCount(1, 2)).toBe(0);
-    expect(indentGuideCount(4, 0)).toBe(0);
   });
 });
 

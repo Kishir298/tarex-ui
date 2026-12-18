@@ -53,11 +53,12 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
   - `src/modules/desktop/` telemetry, processes, files, activity, project rail.
   - `src/modules/system/` Task Manager telemetry, process table, and actions.
   - `src/modules/terminal/` Ghostty-based terminal.
-  - `src/modules/editor/` CodeMirror editor and LSP integration. Visual guides
-    live in `lib/visualGuides.ts`: indentation guides, bracket-pair colours and
+  - `src/modules/editor/` CodeMirror editor and LSP integration. Visual
+    decorations live in `lib/visualGuides.ts`: bracket-pair colours and
     CSS/HTML colour swatches, all decoration plugins that skip opaque nodes
     (strings, comments, regular expressions, templates) and cap their work per
-    viewport. Exactly one
+    viewport. The editor renders no indentation guides or vertical guide lines.
+    Exactly one
     `@lezer/highlight` instance must exist in the dependency graph
     (`pnpm-workspace.yaml` pins 1.2.5): a second copy registers grammar tags that
     no theme can match, which silently removes TS/JS token colour.

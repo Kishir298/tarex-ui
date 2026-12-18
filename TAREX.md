@@ -98,12 +98,29 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
     (dirty-check, branch creation, commit, token push through environment
     config, GitHub API PR creation) after a native confirmation. The GitHub
     token uses the `github-token` keychain account.
+  - `modules/github_manager.rs` GitHub Manager: multiple accounts with tokens in
+    the keychain under `github-token:<login>`, clones all repositories into
+    `Documents/GitHub/<login>/`, tracks identities (`<login>/<name>`) and all
+    copies in `github` under the app data dir, fast-forward pulls with conflict
+    reporting instead of overwrites, keep-local/take-GitHub conflict resolution
+    after a native confirmation, and copy-on-duplicate that never moves the
+    original. Frontend `src/modules/github-manager/` auto-pulls on app start and
+    folder open (60 s throttle per repository folder); Settings > GitHub shows
+    accounts, repositories and tracked copies.
   - Frontend `src/modules/developer/` renders the Developer window when the URL
     has `?dev=1`: drag-and-drop graphical editor with undo/redo, HTML preview
     with undo/redo, codespace file tree, CodeMirror editor with undo/redo and
     save, live filesystem-watcher refresh, Deploy and pull request form. The
     module is lazy-loaded so the eager bundle budget stays green.
-  - `modules/lsp/` language-server sessions.
+  - `modules/lsp/` language-server sessions. `lib/extended.ts` adds
+    declaration, implementation, type definition, document/workspace symbols,
+    code actions (quick fixes, organize imports, extract), signature help,
+    document highlights, semantic tokens, inlay hints, document links and
+    call/type hierarchy on top of the library's definition, references, rename,
+    hover, completion, diagnostics and formatting. Not implemented: linked
+    editing, inline values (needs DAP), server-provided code lenses, and
+    server-provided folding/selection ranges (CodeMirror's native folding and
+    selection expansion are used).
   - `modules/control.rs` CLI control server.
   - `modules/agent.rs` agent notification hooks.
   - `modules/shared_storage.rs` app storage paths and legacy import trigger.

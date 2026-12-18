@@ -484,7 +484,10 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
   only.
 - The release popup, indentation guides, bracket colours and colour swatches
   were not viewed in the running application.
-- Semantic highlighting (LSP semantic tokens) is not implemented.
+- Semantic highlighting (LSP semantic tokens) is now implemented in
+  `src/modules/lsp/lib/extended.ts`; linked editing, inline values (needs
+  DAP), server code lenses and server folding/selection ranges remain
+  unimplemented.
 - Update rollback has no dedicated mechanism: a failed install leaves the
   previous installation in place and the error is shown in the dialog.
 - Milestone section 5 (runtime verification on three platforms, IPC end-to-end
@@ -640,3 +643,56 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
 - [ ] Limits: renderer-rendered approval card (native grant still enforced);
       permission engine is not an OS sandbox. Follow-up: move the prompt to a
       native Rust dialog and add full-app IPC bypass harness coverage.
+
+## Files context-menu routing (2026-12-18)
+
+- [x] Stop file-browser context-menu events from bubbling to the desktop
+      terminal menu, so right-clicking in Files opens its file actions instead
+      of the terminal's “Paste into terminal” menu.
+- [x] Frontend verification: 1,491 tests passed, 1 skipped; typecheck and
+      production build passed. Lint completed with 91 existing warnings.
+- [ ] GUI interaction was not available in this run; verify the menu in the
+      packaged app on Windows, macOS, and Linux.
+
+## Phase 14 - GitHub Manager, LSP coverage, editor cleanup and design-code sync (2026-12-18)
+
+- [x] Removed indentation guide rendering and helpers from
+      `src/modules/editor/lib/visualGuides.ts` (now `visualDecorations`), removed
+      `--tarex-indent-guide` CSS tokens and the guide tests. Bracket-pair
+      colours, CSS/HTML colour swatches, syntax highlighting, bracket matching,
+      current-line highlighting, LSP, search and formatting stay unchanged.
+- [x] GitHub Manager (`modules/github_manager.rs` + `src/modules/github-manager/`
+      + Settings > GitHub): multiple accounts with tokens in the OS keychain
+      (`github-token:<login>`), creates `Documents/GitHub/<login>/`, lists and
+      clones all repositories, tracks identity `<login>/<name>` with every copy
+      path in app data `github/repos.json`, pulls fast-forward only, reports
+      conflicts with Keep local / Take GitHub version (native confirmation before
+      overwrite), duplicates a copy into another folder without moving the
+      original, and pulls on app start and repository folder open (60 s throttle
+      per repository folder).
+- [x] Developer recovery at app start: an undeployed codespace triggers a
+      warning with Restore or Discard. Deploy and PR submission stay separate
+      actions with separate native confirmations; deploy cleans up the active
+      codespace.
+- [x] LSP expansion in `src/modules/lsp/lib/extended.ts` and advertised
+      capabilities in `client.ts`: declaration, implementation, type definition,
+      document symbols, workspace symbols, code actions (quick fixes, organize
+      imports, extract), signature help, document highlights, semantic tokens,
+      inlay hints, document links and call/type hierarchy. Library-covered
+      definition, references, rename, hover, completion, diagnostics and
+      formatting are unchanged.
+- [x] Visual editor now writes `design.generated.html`; code edits saved in the
+      code editor update the graphical editor and preview, and graphical edits
+      rewrite the generated code.
+- [x] Frontend verification (Windows 11, 2026-12-18): `pnpm check-types` pass;
+      `pnpm lint` exit 0 (94 warnings, 1 info; no warnings in changed files);
+      `pnpm test` 205 files passed, 1514 passed, 1 skipped; `pnpm build` pass;
+      `pnpm size` pass; `node --test scripts/release.check.mjs` pass.
+- [x] Rust verification (WSL, 2026-12-18): `cargo check --locked` pass;
+      `github_manager` tests 6/6 pass; full suite and clippy results below.
+- [ ] Limits: local edits to generated HTML only apply to the current file
+      (edits to other files from code actions are skipped); linked editing,
+      inline values (no DAP), server code lenses and server folding/selection
+      ranges are not implemented; GUI inspection of the new Settings sections,
+      GitHub sign-in and the Developer recovery toast was not performed (no
+      runnable bundle; Smart App Control blocks the local Windows build).

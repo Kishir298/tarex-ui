@@ -185,17 +185,33 @@ remain supported so existing profiles and integrations continue to work.
 ## Developer environment and GitHub
 
 The **Developer** button in the top bar copies the Tarex source tree into a
-temporary codespace folder and opens a separate window titled
+codespace folder and opens a separate window titled
 `Tarex-UI (Developer)`. That window contains a drag-and-drop graphical editor
 with undo/redo, an HTML preview with undo/redo, a codespace file tree, and a
 code editor with undo/redo and Ctrl+S save. Changes from other windows update
-live through the filesystem watcher. Closing the window deletes the codespace.
+live through the filesystem watcher. The graphical editor writes its component
+code to `design.generated.html`; editing that file in the code editor and
+saving updates the graphical editor and preview. Closing the window keeps the
+environment. The next app start warns about undeployed changes and offers
+Restore or Discard. The environment can also be preserved as a separate local
+copy or deleted explicitly.
 
 **Deploy to app** copies the codespace changes back onto the source checkout
-after a native confirmation. **Submit pull request** asks for a title and
-description and opens a pull request against `Kishir298/Tarex-Ui` after a
-native confirmation. The GitHub token is stored in the OS keychain through
-**Settings > GitHub**, which also lists recent releases.
+after a native confirmation and deletes the active codespace after a
+successful deploy. **Submit pull request** is a separate action: it asks for a
+title and description and opens a pull request against `Kishir298/Tarex-Ui`
+after its own native confirmation. Saving files never commits or opens a pull
+request.
+
+**Settings > GitHub** connects one or more GitHub accounts. Each account gets
+its own folder at `Documents/GitHub/<username>` and all of its repositories are
+cloned there. Tarex tracks repositories by GitHub identity rather than
+filesystem path, pulls tracked copies when the app opens, and pulls a
+repository when its folder opens. Pulls only fast-forward and never overwrite
+local changes; conflicting copies show a decision instead. Duplicating a
+repository copies it to a new folder and keeps the original in place. Account
+tokens are stored in the OS keychain and never in settings files. The same
+section stores the pull request token and lists recent releases.
 
 Development builds and development releases remain separate from stable
 Tarex. `pnpm release:dev` still publishes a `dev-*` prerelease from the

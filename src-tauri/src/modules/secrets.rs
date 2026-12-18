@@ -83,9 +83,22 @@ fn validate_service(service: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn github_account_allowed(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 39
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 fn account_allowed(account: &str) -> bool {
     if KEYRING_ACCOUNTS.contains(&account) {
         return true;
+    }
+    if let Some(login) = account.strip_prefix("github-token:") {
+        return github_account_allowed(login);
     }
     let Some(rest) = account.strip_prefix("compat-") else {
         return false;
@@ -318,6 +331,91 @@ pub async fn legacy_import_credentials(
         crate::modules::shared_storage::mark_credentials_handled(&app)?;
     }
     result
+}
+
+/// Internal credential helpers for native modules that need a secret without
+/// routing it through the renderer. They use the same service resolution and
+/// account allowlist as the commands.
+pub(crate) fn internal_get(
+    app: &AppHandle,
+    state: &SecretsState,
+    account: &str,
+) -> Result<Option<String>, String> {
+    let service = resolve_service(KEYRING_SERVICE.to_string());
+    validate_credentials(&service, account)?;
+    #[cfg(target_os = "linux")]
+    {
+        let key = key(&service, account);
+        with_store(app, state, |m| m.get(&key).cloned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        let e = entry(&service, account)?;
+        match e.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+pub(crate) fn internal_set(
+    app: &AppHandle,
+    state: &SecretsState,
+    account: &str,
+    password: &str,
+) -> Result<(), String> {
+    let service = resolve_service(KEYRING_SERVICE.to_string());
+    validate_credentials(&service, account)?;
+    #[cfg(target_os = "linux")]
+    {
+        let key = key(&service, account);
+        with_store(app, state, |m| {
+            m.insert(key, password.to_string());
+        })?;
+        let snapshot = {
+            let guard = state.cache.lock().map_err(|e| e.to_string())?;
+            guard.as_ref().cloned().unwrap_or_default()
+        };
+        write_store(app, &snapshot)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        let e = entry(&service, account)?;
+        e.set_password(password).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) fn internal_delete(
+    app: &AppHandle,
+    state: &SecretsState,
+    account: &str,
+) -> Result<(), String> {
+    let service = resolve_service(KEYRING_SERVICE.to_string());
+    validate_credentials(&service, account)?;
+    #[cfg(target_os = "linux")]
+    {
+        let key = key(&service, account);
+        with_store(app, state, |m| {
+            m.remove(&key);
+        })?;
+        let snapshot = {
+            let guard = state.cache.lock().map_err(|e| e.to_string())?;
+            guard.as_ref().cloned().unwrap_or_default()
+        };
+        write_store(app, &snapshot)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        let e = entry(&service, account)?;
+        match e.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
 }
 
 #[tauri::command]

@@ -50,7 +50,7 @@ pub struct GithubPrResult {
     pub branch: String,
 }
 
-fn valid_segment(value: &str) -> bool {
+pub(crate) fn valid_segment(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 100
         && value != "."
@@ -78,7 +78,7 @@ pub(crate) fn parse_github_remote(remote: &str) -> Option<(String, String)> {
     Some((owner.to_string(), name.to_string()))
 }
 
-fn git_command(repo_root: &std::path::Path, args: &[&str]) -> Command {
+pub(crate) fn git_command(repo_root: &std::path::Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.current_dir(repo_root).args(args);
     #[cfg(target_os = "windows")]
@@ -86,7 +86,7 @@ fn git_command(repo_root: &std::path::Path, args: &[&str]) -> Command {
     command
 }
 
-fn git_output(repo_root: &std::path::Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_output(repo_root: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let output = git_command(repo_root, args)
         .output()
         .map_err(|error| format!("could not run git: {error}"))?;
@@ -99,7 +99,7 @@ fn git_output(repo_root: &std::path::Path, args: &[&str]) -> Result<String, Stri
     }
 }
 
-fn git_push_env(token: &str) -> Vec<(String, String)> {
+pub(crate) fn git_push_env(token: &str) -> Vec<(String, String)> {
     let credentials = base64_encode(format!("x-access-token:{token}").as_bytes());
     vec![
         ("GIT_CONFIG_COUNT".into(), "1".into()),
@@ -138,7 +138,7 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn github_client() -> Result<reqwest::Client, String> {
+pub(crate) fn github_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("Tarex-UI")

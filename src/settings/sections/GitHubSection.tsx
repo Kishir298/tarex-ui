@@ -1,5 +1,22 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  type ConflictStrategy,
+  connectGithubAccount,
+  describeConflict,
+  duplicateGithubRepo,
+  type GithubAccount,
+  type GithubRepo,
+  listGithubAccounts,
+  listGithubIdentities,
+  listGithubRepos,
+  type PullResult,
+  type RepoIdentity,
+  removeGithubAccount,
+  resolveGithubConflict,
+  summarizeSync,
+  syncGithubAccount,
+} from "@/modules/github-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -26,6 +43,31 @@ export function GitHubSection() {
   const [loading, setLoading] = useState(false);
   const [releases, setReleases] = useState<GithubRelease[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  const [accounts, setAccounts] = useState<GithubAccount[]>([]);
+  const [accountToken, setAccountToken] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [reposByAccount, setReposByAccount] = useState<Record<string, GithubRepo[]>>({});
+  const [identities, setIdentities] = useState<RepoIdentity[]>([]);
+  const [conflicts, setConflicts] = useState<Record<string, PullResult>>({});
+  const [duplicateParent, setDuplicateParent] = useState<Record<string, string>>({});
+
+  const loadManager = useCallback(async () => {
+    try {
+      const [nextAccounts, nextIdentities] = await Promise.all([
+        listGithubAccounts(),
+        listGithubIdentities(),
+      ]);
+      setAccounts(nextAccounts);
+      setIdentities(nextIdentities);
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadManager();
+  }, [loadManager]);
 
   useEffect(() => {
     void invoke<string | null>("secrets_get", {
@@ -55,6 +97,116 @@ export function GitHubSection() {
     }
   }, [token]);
 
+  const connectAccount = useCallback(async () => {
+    setConnecting(true);
+    setError(null);
+    try {
+      const account = await connectGithubAccount(accountToken.trim());
+      setAccountToken("");
+      toast.success(`Connected GitHub account ${account.login}`);
+      await loadManager();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setConnecting(false);
+    }
+  }, [accountToken, loadManager]);
+
+  const syncAccount = useCallback(
+    async (login: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const report = await syncGithubAccount(login);
+        toast.success(`GitHub sync for ${login}: ${summarizeSync(report)}`);
+        for (const issue of report.conflicts) {
+          setConflicts((current) => ({
+            ...current,
+            [issue.path]: {
+              path: issue.path,
+              identity: issue.repo,
+              pulled: false,
+              updated: false,
+              localChanges: issue.localChanges,
+              conflict: true,
+              message: issue.message,
+            },
+          }));
+        }
+        await loadManager();
+        const repos = await listGithubRepos(login);
+        setReposByAccount((current) => ({ ...current, [login]: repos }));
+      } catch (cause) {
+        setError(String(cause));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [loadManager],
+  );
+
+  const showRepos = useCallback(async (login: string) => {
+    setError(null);
+    try {
+      const repos = await listGithubRepos(login);
+      setReposByAccount((current) => ({ ...current, [login]: repos }));
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }, []);
+
+  const disconnect = useCallback(
+    async (login: string) => {
+      try {
+        await removeGithubAccount(login);
+        toast.success(`Removed GitHub account ${login}. Local clones stay on disk.`);
+        await loadManager();
+      } catch (cause) {
+        setError(String(cause));
+      }
+    },
+    [loadManager],
+  );
+
+  const resolveConflict = useCallback(
+    async (path: string, strategy: ConflictStrategy) => {
+      setError(null);
+      try {
+        const result = await resolveGithubConflict(path, strategy);
+        toast.success(describeConflict(result));
+        setConflicts((current) => {
+          const next = { ...current };
+          delete next[path];
+          return next;
+        });
+        await loadManager();
+      } catch (cause) {
+        setError(String(cause));
+      }
+    },
+    [loadManager],
+  );
+
+  const duplicateCopy = useCallback(
+    async (sourcePath: string) => {
+      const parent = (duplicateParent[sourcePath] ?? "").trim();
+      if (!parent) {
+        setError("Enter a destination folder for the duplicate copy.");
+        return;
+      }
+      setError(null);
+      try {
+        const copy = await duplicateGithubRepo(sourcePath, parent);
+        toast.success(`Duplicated ${copy.identity} to ${copy.path}. The original stays in place.`);
+        setDuplicateParent((current) => ({ ...current, [sourcePath]: "" }));
+        await loadManager();
+      } catch (cause) {
+        setError(String(cause));
+      }
+    },
+    [duplicateParent, loadManager],
+  );
+
   const loadReleases = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -76,12 +228,164 @@ export function GitHubSection() {
     <div className="flex flex-col gap-4">
       <SectionHeader
         title="GitHub"
-        description="Connect Tarex UI to GitHub for releases and pull requests. The token is stored in the operating system keychain, never in settings files."
+        description="Connect GitHub accounts to clone every repository into Documents/GitHub/<username>, pull updates, and submit pull requests. Tokens are stored in the operating system keychain, never in settings files."
       />
 
       <SettingRow
-        title="Access token"
-        description="Required for pull request creation and higher API rate limits. It needs repository read and write access for the target repository."
+        title="GitHub accounts"
+        description="Each account gets its own folder under Documents/GitHub named after its GitHub username. All repositories are cloned into that folder."
+      >
+        <div className="flex items-center gap-2">
+          <Input
+            type="password"
+            value={accountToken}
+            onChange={(event) => setAccountToken(event.target.value)}
+            placeholder="ghp_... (repo scope)"
+            className="h-8 w-[260px] font-mono text-[11px]"
+            aria-label="GitHub account access token"
+          />
+          <Button
+            size="sm"
+            disabled={connecting || !accountToken.trim()}
+            onClick={() => void connectAccount()}
+          >
+            {connecting ? "Connecting..." : "Connect account"}
+          </Button>
+        </div>
+      </SettingRow>
+
+      {accounts.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          {accounts.map((account) => (
+            <div
+              key={account.login}
+              className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 p-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-[11px]">{account.login}</div>
+                  <div className="truncate text-[10px] text-muted-foreground">
+                    {account.folder} · {account.repoCount} tracked repositories
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={loading}
+                    onClick={() => void syncAccount(account.login)}
+                  >
+                    Clone / pull all
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void showRepos(account.login)}
+                  >
+                    Repositories
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void disconnect(account.login)}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </div>
+              {reposByAccount[account.login] && reposByAccount[account.login].length > 0 ? (
+                <div className="flex max-h-48 flex-col gap-1 overflow-auto">
+                  {reposByAccount[account.login].map((item) => (
+                    <div
+                      key={item.fullName}
+                      className="flex items-center justify-between rounded px-2 py-1 text-[11px] hover:bg-accent"
+                    >
+                      <span className="truncate font-mono">
+                        {item.name}
+                        {item.private ? " · private" : ""}
+                      </span>
+                      <span className="shrink-0 text-muted-foreground">
+                        {item.cloned ? "cloned" : "not cloned"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">
+          No GitHub accounts connected yet.
+        </p>
+      )}
+
+      {identities.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <div className="text-[11px] font-medium">Tracked repositories</div>
+          {identities.map((identity) => (
+            <div
+              key={identity.identity}
+              className="flex flex-col gap-1 rounded-lg border border-border/60 bg-card/60 p-2"
+            >
+              <div className="font-mono text-[11px]">{identity.identity}</div>
+              {identity.paths.map((copy) => (
+                <div key={copy.path} className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="truncate font-mono text-muted-foreground">
+                      {copy.path} {copy.exists ? "" : "(missing)"}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Input
+                        value={duplicateParent[copy.path] ?? ""}
+                        onChange={(event) =>
+                          setDuplicateParent((current) => ({
+                            ...current,
+                            [copy.path]: event.target.value,
+                          }))
+                        }
+                        placeholder="Destination folder"
+                        className="h-7 w-[180px] font-mono text-[10.5px]"
+                        aria-label="Duplicate destination folder"
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void duplicateCopy(copy.path)}
+                      >
+                        Duplicate copy
+                      </Button>
+                    </div>
+                  </div>
+                  {conflicts[copy.path] ? (
+                    <div className="flex flex-wrap items-center gap-2 rounded bg-amber-500/10 p-2 text-[10.5px]">
+                      <span>{describeConflict(conflicts[copy.path])}</span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void resolveConflict(copy.path, "keep_local")}
+                      >
+                        Keep local
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void resolveConflict(copy.path, "take_remote")}
+                      >
+                        Take GitHub version
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <SettingRow
+        title="Pull request token"
+        description="Used for pull request creation and higher API rate limits. It needs repository read and write access for the target repository."
       >
         <div className="flex items-center gap-2">
           <Input
@@ -152,11 +456,10 @@ export function GitHubSection() {
       ) : null}
 
       <p className="text-[10.5px] leading-relaxed text-muted-foreground">
-        The Developer menu creates a temporary codespace copy of the source
-        tree in a separate window titled "Tarex-UI (Developer)". Submit a pull
-        request from that window after entering a title and description. The
-        command-line development release tool remains available with
-        pnpm release:dev.
+        Tarex pulls tracked repositories when the app opens and when a
+        repository folder opens. Pulls only fast-forward and never overwrite
+        local changes; conflicting copies show a decision instead. Duplicating
+        a repository copies it to a new folder and keeps the original in place.
       </p>
     </div>
   );

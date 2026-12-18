@@ -12,6 +12,7 @@ pub mod dialog;
 pub mod fs;
 pub mod git;
 pub mod github;
+pub mod github_manager;
 pub mod history;
 pub mod keyboard;
 pub mod lsp;

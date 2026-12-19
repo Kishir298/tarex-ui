@@ -431,6 +431,11 @@ export class TarexLspClient extends LanguageServerClient {
       inlayHint: { resolveSupport: { properties: [] } },
       callHierarchy: {},
       typeHierarchy: {},
+      linkedEditingRange: { dynamicRegistration: false },
+      codeLens: { dynamicRegistration: false },
+      foldingRange: { dynamicRegistration: false, lineFoldingOnly: true },
+      selectionRange: { dynamicRegistration: false },
+      diagnostic: { dynamicRegistration: false, relatedDocumentSupport: false },
       semanticTokens: {
         requests: { full: true },
         tokenTypes: [],
@@ -461,6 +466,7 @@ export class TarexLspClient extends LanguageServerClient {
     capabilities.workspace = {
       ...workspace,
       symbol: {},
+      diagnostics: { refreshSupport: false },
     };
     return params;
   }

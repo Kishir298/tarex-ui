@@ -1,7 +1,11 @@
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { getCustomEndpointKey } from "@/modules/ai/lib/keyring";
 import { ImagePreview } from "@/modules/editor/ImagePreview";
-import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
+import {
+  lspFormatDocument,
+  useBreadcrumbStore,
+  useLspExtension,
+} from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
 import { indentWithTab, redo, undo } from "@codemirror/commands";
@@ -102,6 +106,7 @@ type Props = {
 // Above this, syntax highlighting and LSP are disabled: a multi-MB lezer
 // parse tree and a didOpen of that size cost far more than they give.
 const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
+const EMPTY_TRAIL: string[] = [];
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -415,6 +420,16 @@ export const EditorPane = memo(
     }, [doc]);
 
     const lspExt = useLspExtension(path, langId, doc.status === "ready");
+    const breadcrumbs = useBreadcrumbStore(
+      (s) => s.byPath[path] ?? EMPTY_TRAIL,
+    );
+    const breadcrumbItems = useMemo(() => {
+      let keyPath = "";
+      return breadcrumbs.map((name) => {
+        keyPath = keyPath ? `${keyPath} › ${name}` : name;
+        return { key: keyPath, name };
+      });
+    }, [breadcrumbs]);
     useEffect(() => {
       lspActiveRef.current = lspExt !== null;
       const view = cmRef.current?.view;
@@ -636,6 +651,22 @@ export const EditorPane = memo(
 
     return (
       <div className="flex h-full min-h-0 flex-col zoom-exempt">
+        {breadcrumbs.length > 0 ? (
+          <div
+            className="flex min-h-6 shrink-0 items-center gap-1 overflow-hidden border-b border-border/60 px-3 text-[11px] text-muted-foreground"
+            data-editor-breadcrumbs
+          >
+            {breadcrumbItems.map((item, index) => (
+              <span
+                key={item.key}
+                className="flex min-w-0 shrink items-center gap-1 truncate"
+              >
+                {index > 0 ? <span className="opacity-60">›</span> : null}
+                <span className="truncate">{item.name}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
         <CodeMirror
           ref={cmRef}
           value={doc.content}

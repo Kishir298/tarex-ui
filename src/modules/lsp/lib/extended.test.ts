@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyTextEditsToText,
+  breadcrumbTrail,
   decodeSemanticTokens,
   editsForUri,
+  flattenWorkspaceDiagnostics,
   foreignEditCount,
   formatSignatureHelp,
   hierarchyItems,
+  linkedReplacementEdits,
+  linkedSourceIndex,
+  nextSelectionRange,
   normalizeLocations,
   semanticTokenClass,
   symbolItems,
@@ -167,5 +173,133 @@ describe("formatSignatureHelp", () => {
   it("returns null when there is no signature", () => {
     expect(formatSignatureHelp(null)).toBeNull();
     expect(formatSignatureHelp({ signatures: [] })).toBeNull();
+  });
+});
+
+describe("applyTextEditsToText", () => {
+  it("applies multiple edits against original positions", () => {
+    const content = "alpha\nbeta\ngamma";
+    const next = applyTextEditsToText(content, [
+      {
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+        newText: "ALPHA",
+      },
+      {
+        range: { start: { line: 2, character: 0 }, end: { line: 2, character: 5 } },
+        newText: "GAMMA",
+      },
+    ]);
+    expect(next).toBe("ALPHA\nbeta\nGAMMA");
+  });
+
+  it("keeps carriage returns out of edit offsets", () => {
+    const next = applyTextEditsToText("one\r\ntwo\r\n", [
+      {
+        range: { start: { line: 1, character: 0 }, end: { line: 1, character: 3 } },
+        newText: "TWO",
+      },
+    ]);
+    expect(next).toBe("one\r\nTWO\r\n");
+  });
+});
+
+describe("linked editing helpers", () => {
+  it("identifies the edited linked range", () => {
+    const ranges = [
+      { from: 0, to: 3 },
+      { from: 10, to: 13 },
+    ];
+    expect(linkedSourceIndex(ranges, 10, 11)).toBe(1);
+    expect(linkedSourceIndex(ranges, 5, 6)).toBe(-1);
+  });
+
+  it("replaces every other linked range with the edited text", () => {
+    const ranges = [
+      { from: 0, to: 3 },
+      { from: 10, to: 13 },
+      { from: 20, to: 23 },
+    ];
+    expect(linkedReplacementEdits(ranges, 0, "foo")).toEqual([
+      { from: 10, to: 13, insert: "foo" },
+      { from: 20, to: 23, insert: "foo" },
+    ]);
+  });
+});
+
+describe("nextSelectionRange", () => {
+  it("picks the smallest range that strictly contains the selection", () => {
+    const chain = [
+      { from: 10, to: 12 },
+      { from: 5, to: 20 },
+      { from: 0, to: 40 },
+    ];
+    expect(nextSelectionRange(chain, { from: 10, to: 12 })).toEqual({
+      from: 5,
+      to: 20,
+    });
+    expect(nextSelectionRange(chain, { from: 0, to: 40 })).toBeNull();
+  });
+});
+
+describe("flattenWorkspaceDiagnostics", () => {
+  it("flattens multi-file reports and ignores unchanged entries", () => {
+    const items = flattenWorkspaceDiagnostics({
+      items: [
+        {
+          uri: "file:///a.ts",
+          kind: "full",
+          items: [
+            {
+              range: {
+                start: { line: 2, character: 1 },
+                end: { line: 2, character: 4 },
+              },
+              message: "broken",
+              severity: 1,
+            },
+          ],
+        },
+        { uri: "file:///b.ts", kind: "unchanged" },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        uri: "file:///a.ts",
+        range: {
+          start: { line: 2, character: 1 },
+          end: { line: 2, character: 4 },
+        },
+        message: "broken",
+        severity: 1,
+      },
+    ]);
+    expect(flattenWorkspaceDiagnostics(null)).toEqual([]);
+  });
+});
+
+describe("breadcrumbTrail", () => {
+  const symbols = [
+    {
+      name: "Greeter",
+      range: {
+        start: { line: 0, character: 0 },
+        end: { line: 9, character: 1 },
+      },
+      children: [
+        {
+          name: "greet",
+          range: {
+            start: { line: 3, character: 2 },
+            end: { line: 6, character: 3 },
+          },
+        },
+      ],
+    },
+  ];
+
+  it("returns the symbol chain containing the line", () => {
+    expect(breadcrumbTrail(symbols, 4)).toEqual(["Greeter", "greet"]);
+    expect(breadcrumbTrail(symbols, 8)).toEqual(["Greeter"]);
+    expect(breadcrumbTrail(symbols, 20)).toEqual([]);
   });
 });

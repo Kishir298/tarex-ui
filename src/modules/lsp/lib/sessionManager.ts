@@ -123,6 +123,7 @@ export async function acquireDocExtension(
   const interactions = {
     client: managed.client,
     documentUri: uri,
+    documentPath: path,
     rootPath: managed.root.replace(/\\/g, "/"),
     onExternal: (extUri: string, line: number) => {
       const target = fileUriToPath(extUri);

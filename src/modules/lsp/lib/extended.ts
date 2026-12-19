@@ -1,5 +1,10 @@
+import { currentWorkspaceEnv } from "@/modules/workspace";
+import { foldService } from "@codemirror/language";
+import { forEachDiagnostic } from "@codemirror/lint";
 import {
+  Annotation,
   type Extension,
+  Prec,
   RangeSetBuilder,
   StateEffect,
   StateField,
@@ -13,6 +18,9 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
+import { useBreadcrumbStore } from "./breadcrumbStore";
 import type { TarexLspClient } from "./client";
 import {
   type LocationItem,
@@ -170,6 +178,164 @@ export type TextEdit = {
   newText: string;
 };
 
+/** Applies LSP text edits to a document string. Pure. */
+export function applyTextEditsToText(content: string, edits: TextEdit[]): string {
+  if (edits.length === 0) return content;
+  const lineStarts = [0];
+  for (let i = 0; i < content.length; i += 1) {
+    if (content[i] === "\n") lineStarts.push(i + 1);
+  }
+  const offsetOf = (pos: LspPos): number => {
+    if (pos.line >= lineStarts.length) return content.length;
+    const start = lineStarts[pos.line];
+    let end =
+      pos.line + 1 < lineStarts.length ? lineStarts[pos.line + 1] : content.length;
+    if (end > start && content[end - 1] === "\n") end -= 1;
+    if (end > start && content[end - 1] === "\r") end -= 1;
+    return Math.min(start + Math.max(0, pos.character), end);
+  };
+  const mapped = edits
+    .map((edit) => ({
+      from: offsetOf(edit.range.start),
+      to: offsetOf(edit.range.end),
+      insert: edit.newText,
+    }))
+    .sort((a, b) => b.from - a.from || b.to - a.to);
+  let out = content;
+  for (const edit of mapped) {
+    out = out.slice(0, edit.from) + edit.insert + out.slice(edit.to);
+  }
+  return out;
+}
+
+export type LinkedRange = { from: number; to: number };
+
+/** Finds the linked range that contains a changed range. Pure. */
+export function linkedSourceIndex(
+  ranges: LinkedRange[],
+  from: number,
+  to: number,
+): number {
+  return ranges.findIndex((range) => from <= range.to && to >= range.from);
+}
+
+/** Replacement edits for every linked range except the edited one. Pure. */
+export function linkedReplacementEdits(
+  ranges: LinkedRange[],
+  sourceIndex: number,
+  text: string,
+): Array<{ from: number; to: number; insert: string }> {
+  return ranges
+    .map((range, index) =>
+      index === sourceIndex
+        ? null
+        : { from: range.from, to: range.to, insert: text },
+    )
+    .filter(
+      (edit): edit is { from: number; to: number; insert: string } =>
+        edit !== null,
+    );
+}
+
+export type RangeSpan = { from: number; to: number };
+
+/** Picks the smallest range that strictly contains the current selection. Pure. */
+export function nextSelectionRange(
+  chain: RangeSpan[],
+  selection: RangeSpan,
+): RangeSpan | null {
+  return (
+    chain.find(
+      (range) =>
+        range.from <= selection.from &&
+        range.to >= selection.to &&
+        (range.from < selection.from || range.to > selection.to),
+    ) ?? null
+  );
+}
+
+export type WorkspaceDiagnosticItem = {
+  uri: string;
+  range: LspRange;
+  message: string;
+  severity: number;
+};
+
+/** Flattens a LSP workspace/diagnostic report into items. Pure. */
+export function flattenWorkspaceDiagnostics(
+  result: unknown,
+): WorkspaceDiagnosticItem[] {
+  const report = result as
+    | {
+        items?: Array<{
+          uri?: unknown;
+          kind?: unknown;
+          items?: Array<{
+            range?: LspRange;
+            message?: unknown;
+            severity?: unknown;
+          }>;
+        }>;
+      }
+    | null
+    | undefined;
+  const out: WorkspaceDiagnosticItem[] = [];
+  for (const entry of report?.items ?? []) {
+    if (
+      !entry ||
+      entry.kind === "unchanged" ||
+      typeof entry.uri !== "string" ||
+      !Array.isArray(entry.items)
+    ) {
+      continue;
+    }
+    for (const diagnostic of entry.items) {
+      if (!diagnostic?.range?.start) continue;
+      out.push({
+        uri: entry.uri,
+        range: diagnostic.range,
+        message:
+          typeof diagnostic.message === "string" ? diagnostic.message : "",
+        severity:
+          typeof diagnostic.severity === "number" ? diagnostic.severity : 1,
+      });
+    }
+  }
+  return out;
+}
+
+type BreadcrumbSymbol = {
+  name?: unknown;
+  range?: LspRange;
+  selectionRange?: LspRange;
+  location?: { range?: LspRange };
+  children?: unknown;
+};
+
+/** Names of the document symbols containing a 0-based line. Pure. */
+export function breadcrumbTrail(symbols: unknown, line: number): string[] {
+  const trail: string[] = [];
+  const walk = (nodes: unknown): boolean => {
+    if (!Array.isArray(nodes)) return false;
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      const symbol = node as BreadcrumbSymbol;
+      const range =
+        symbol.range ?? symbol.selectionRange ?? symbol.location?.range;
+      if (!range?.start || !range.end) continue;
+      if (line < range.start.line || line > range.end.line) continue;
+      if (typeof symbol.name === "string" && symbol.name) {
+        trail.push(symbol.name);
+      }
+      walk(symbol.children);
+      return true;
+    }
+    return false;
+  };
+  walk(symbols);
+  return trail;
+}
+
 export type WorkspaceEditPayload = {
   changes?: Record<string, TextEdit[]>;
   documentChanges?: Array<{
@@ -315,6 +481,25 @@ const lspExtendedTheme = EditorView.baseTheme({
     padding: "0 2px",
     fontSize: "0.92em",
   },
+  ".cm-lsp-codelens": {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "6px",
+    padding: "0 2px",
+    fontSize: "0.86em",
+  },
+  ".cm-lsp-codelens button": {
+    border: "none",
+    background: "none",
+    padding: "0",
+    color: "var(--muted-foreground, #94a3b8)",
+    cursor: "pointer",
+    textDecoration: "underline",
+    textUnderlineOffset: "2px",
+  },
+  ".cm-lsp-codelens button:hover": {
+    color: "var(--foreground, #e5e7eb)",
+  },
   ".cm-lsp-sem-keyword, .cm-lsp-sem-modifier": { color: "var(--tarex-sem-keyword, #c678dd)" },
   ".cm-lsp-sem-function, .cm-lsp-sem-method": { color: "var(--tarex-sem-function, #61afef)" },
   ".cm-lsp-sem-variable, .cm-lsp-sem-parameter": { color: "var(--tarex-sem-variable, #e06c75)" },
@@ -331,6 +516,7 @@ const lspExtendedTheme = EditorView.baseTheme({
 export function extendedLspInteractions(opts: {
   client: TarexLspClient;
   documentUri: string;
+  documentPath?: string;
   rootPath: string;
   onExternal: (uri: string, line: number) => void;
 }): Extension {
@@ -426,17 +612,76 @@ export function extendedLspInteractions(opts: {
         .sort((a, b) => b.from - a.from || b.to - a.to);
       view.dispatch({ changes: mapped });
     }
-    const foreign = foreignEditCount(edit, opts.documentUri);
-    if (foreign > 0) {
-      // Edits to other files are not applied automatically; the server keeps
-      // its own workspace in sync when those files are saved.
-      console.info(
-        `[lsp] ${foreign} edit(s) target other files and were skipped`,
-      );
+    // Edits to other files in the workspace are written through the guarded
+    // filesystem commands. Files outside the workspace are refused natively.
+    const targets = new Set<string>();
+    for (const uri of Object.keys(edit?.changes ?? {})) {
+      if (uri !== opts.documentUri) targets.add(uri);
+    }
+    for (const change of edit?.documentChanges ?? []) {
+      const uri = change.textDocument?.uri;
+      if (
+        uri &&
+        uri !== opts.documentUri &&
+        (change.edits?.length ?? 0) > 0
+      ) {
+        targets.add(uri);
+      }
+    }
+    for (const uri of targets) {
+      const targetPath = fileUriToPath(uri);
+      const targetEdits = editsForUri(edit, uri);
+      if (!targetPath || targetEdits.length === 0) continue;
+      try {
+        const file = await invoke<{ kind: string; content?: string }>(
+          "fs_read_file",
+          { path: targetPath, workspace: currentWorkspaceEnv() },
+        );
+        if (file.kind !== "text" || file.content === undefined) continue;
+        const next = applyTextEditsToText(file.content, targetEdits);
+        if (next === file.content) continue;
+        await invoke("fs_write_file", {
+          path: targetPath,
+          content: next,
+          workspace: currentWorkspaceEnv(),
+          source: "lsp",
+        });
+      } catch (cause) {
+        console.warn(`[lsp] could not apply edits to ${targetPath}:`, cause);
+      }
     }
   };
 
   const codeActions = async (view: EditorView, only?: string[]) => {
+    // Include the diagnostics covering the selection so servers can offer
+    // quick fixes for them.
+    const fromOffset = view.state.selection.main.from;
+    const toOffset = view.state.selection.main.to;
+    const diagnostics: Array<{
+      range: LspRange;
+      message: string;
+      severity: number;
+      source?: string;
+    }> = [];
+    forEachDiagnostic(view.state, (diagnostic, from, to) => {
+      if (to < fromOffset || from > toOffset) return;
+      diagnostics.push({
+        range: {
+          start: positionAt(view, from),
+          end: positionAt(view, to),
+        },
+        message: diagnostic.message,
+        severity:
+          diagnostic.severity === "error"
+            ? 1
+            : diagnostic.severity === "warning"
+              ? 2
+              : diagnostic.severity === "info"
+                ? 3
+                : 4,
+        source: diagnostic.source,
+      });
+    });
     const result = await opts.client.rawRequest<
       Array<{
         title?: string;
@@ -451,7 +696,7 @@ export function extendedLspInteractions(opts: {
           start: positionAt(view, view.state.selection.main.from),
           end: positionAt(view, view.state.selection.main.to),
         },
-        context: { diagnostics: [], only: only ?? undefined },
+        context: { diagnostics, only: only ?? undefined },
       }),
     );
     const actions = Array.isArray(result) ? result : [];
@@ -781,16 +1026,538 @@ export function extendedLspInteractions(opts: {
     return false;
   };
 
+  // Linked editing keeps sibling ranges identical while the user edits one.
+  const linkedAnnotation = Annotation.define<boolean>();
+  const setLinkedRanges = StateEffect.define<LinkedRange[]>();
+  const linkedRangesField = StateField.define<LinkedRange[]>({
+    create: () => [],
+    update(value, tr) {
+      for (const effect of tr.effects) {
+        if (effect.is(setLinkedRanges)) return effect.value;
+      }
+      if (tr.docChanged) {
+        return value.map((range) => ({
+          from: tr.changes.mapPos(range.from, -1),
+          to: tr.changes.mapPos(range.to, 1),
+        }));
+      }
+      return value;
+    },
+  });
+
+  const linkedEditingPlugin = ViewPlugin.fromClass(
+    class {
+      generation = 0;
+      timer: ReturnType<typeof setTimeout> | null = null;
+      constructor(readonly view: EditorView) {
+        this.request();
+      }
+      update(update: ViewUpdate) {
+        if (update.transactions.some((tr) => tr.annotation(linkedAnnotation))) {
+          this.schedule();
+          return;
+        }
+        if (update.docChanged) this.applyLinkedEdit(update);
+        if (update.selectionSet) this.schedule();
+      }
+      destroy() {
+        if (this.timer) clearTimeout(this.timer);
+      }
+      schedule() {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.request(), 120);
+      }
+      applyLinkedEdit(update: ViewUpdate) {
+        const oldRanges = update.startState.field(linkedRangesField, false) ?? [];
+        if (oldRanges.length < 2) return;
+        let sourceIndex = -1;
+        update.changes.iterChangedRanges((fromA, toA) => {
+          if (sourceIndex >= 0) return;
+          const index = linkedSourceIndex(oldRanges, fromA, toA);
+          if (index >= 0) sourceIndex = index;
+        });
+        if (sourceIndex < 0) return;
+        const mapped = oldRanges.map((range) => ({
+          from: update.changes.mapPos(range.from, -1),
+          to: update.changes.mapPos(range.to, 1),
+        }));
+        const source = mapped[sourceIndex];
+        if (source.to < source.from) return;
+        const text = update.state.sliceDoc(source.from, source.to);
+        const replacements = linkedReplacementEdits(
+          mapped,
+          sourceIndex,
+          text,
+        ).filter(
+          (edit) => update.state.sliceDoc(edit.from, edit.to) !== edit.insert,
+        );
+        if (replacements.length === 0) return;
+        this.view.dispatch({
+          changes: replacements,
+          annotations: linkedAnnotation.of(true),
+        });
+      }
+      request() {
+        if (!opts.client.supports("linkedEditingRangeProvider")) return;
+        const selection = this.view.state.selection;
+        if (selection.ranges.length !== 1 || !selection.main.empty) {
+          if (
+            (this.view.state.field(linkedRangesField, false) ?? []).length > 0
+          ) {
+            this.view.dispatch({ effects: setLinkedRanges.of([]) });
+          }
+          return;
+        }
+        const generation = ++this.generation;
+        void opts.client
+          .rawRequest<{ ranges?: LspRange[] }>(
+            "textDocument/linkedEditingRange",
+            {
+              textDocument: { uri: opts.documentUri },
+              position: positionAt(this.view, selection.main.head),
+            },
+          )
+          .then((result) => {
+            if (generation !== this.generation) return;
+            const ranges = (Array.isArray(result?.ranges) ? result.ranges : [])
+              .filter((range) => range?.start && range?.end)
+              .map((range) => ({
+                from: offsetOf(this.view, range.start),
+                to: offsetOf(this.view, range.end),
+              }))
+              .filter((range) => range.to > range.from)
+              .sort((a, b) => a.from - b.from);
+            this.view.dispatch({
+              effects: setLinkedRanges.of(ranges.length > 1 ? ranges : []),
+            });
+          })
+          .catch(() => {});
+      }
+    },
+  );
+
+  // Code lenses render as clickable block widgets above their target line.
+  type CodeLensData = {
+    range?: LspRange;
+    command?: { title?: string; command?: string; arguments?: unknown[] };
+    data?: unknown;
+    title?: string;
+  };
+
+  class CodeLensWidget extends WidgetType {
+    constructor(
+      readonly lenses: Array<{ title: string; run: () => void }>,
+    ) {
+      super();
+    }
+    eq(other: CodeLensWidget): boolean {
+      return (
+        other.lenses.length === this.lenses.length &&
+        other.lenses.every(
+          (lens, index) => lens.title === this.lenses[index].title,
+        )
+      );
+    }
+    toDOM(): HTMLElement {
+      const box = document.createElement("div");
+      box.className = "cm-lsp-codelens";
+      for (const lens of this.lenses) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = lens.title;
+        button.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          lens.run();
+        });
+        box.appendChild(button);
+      }
+      return box;
+    }
+    ignoreEvent(): boolean {
+      return true;
+    }
+  }
+
+  const executeCodeLens = async (lens: CodeLensData) => {
+    let command = lens.command;
+    if (!command?.command && lens.data !== undefined) {
+      const resolved = await opts.client.rawRequest<CodeLensData>(
+        "codeLens/resolve",
+        lens,
+      );
+      command = resolved?.command;
+    }
+    if (!command?.command) return;
+    await opts.client.rawRequest("workspace/executeCommand", {
+      command: command.command,
+      arguments: command.arguments ?? [],
+    });
+  };
+
+  const codeLensPlugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet = Decoration.none;
+      generation = 0;
+      timer: ReturnType<typeof setTimeout> | null = null;
+      constructor(readonly view: EditorView) {
+        this.request();
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged) this.schedule();
+      }
+      destroy() {
+        if (this.timer) clearTimeout(this.timer);
+      }
+      schedule() {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.request(), 300);
+      }
+      request() {
+        if (!opts.client.supports("codeLensProvider")) return;
+        const generation = ++this.generation;
+        void opts.client
+          .rawRequest<CodeLensData[]>("textDocument/codeLens", {
+            textDocument: { uri: opts.documentUri },
+          })
+          .then((result) => {
+            if (generation !== this.generation || !Array.isArray(result)) return;
+            const byLine = new Map<number, CodeLensData[]>();
+            for (const lens of result) {
+              if (!lens?.range?.start) continue;
+              const line = lens.range.start.line + 1;
+              if (line < 1 || line > this.view.state.doc.lines) continue;
+              const list = byLine.get(line) ?? [];
+              list.push(lens);
+              byLine.set(line, list);
+            }
+            const builder = new RangeSetBuilder<Decoration>();
+            for (const line of [...byLine.keys()].sort((a, b) => a - b)) {
+              const lenses = byLine.get(line) ?? [];
+              if (lenses.length === 0) continue;
+              const pos = this.view.state.doc.line(line).from;
+              const widget = new CodeLensWidget(
+                lenses.map((lens) => ({
+                  title: lens.command?.title ?? lens.title ?? "Run command",
+                  run: () => void executeCodeLens(lens),
+                })),
+              );
+              builder.add(
+                pos,
+                pos,
+                Decoration.widget({ widget, block: true, side: -1 }),
+              );
+            }
+            this.decorations = builder.finish();
+          })
+          .catch(() => {});
+      }
+    },
+    { decorations: (plugin) => plugin.decorations },
+  );
+
+  // Server-provided folding ranges feed CodeMirror's fold service.
+  const setFoldRanges = StateEffect.define<RangeSpan[]>();
+  const serverFoldField = StateField.define<RangeSpan[]>({
+    create: () => [],
+    update(value, tr) {
+      for (const effect of tr.effects) {
+        if (effect.is(setFoldRanges)) return effect.value;
+      }
+      return tr.docChanged
+        ? value.map((range) => ({
+            from: tr.changes.mapPos(range.from, -1),
+            to: tr.changes.mapPos(range.to, 1),
+          }))
+        : value;
+    },
+  });
+  const serverFoldService = foldService.of((state, lineStart) => {
+    const ranges = state.field(serverFoldField, false) ?? [];
+    return ranges.find((range) => range.from === lineStart) ?? null;
+  });
+  const foldRangesPlugin = ViewPlugin.fromClass(
+    class {
+      generation = 0;
+      timer: ReturnType<typeof setTimeout> | null = null;
+      constructor(readonly view: EditorView) {
+        this.request();
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged) this.schedule();
+      }
+      destroy() {
+        if (this.timer) clearTimeout(this.timer);
+      }
+      schedule() {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.request(), 300);
+      }
+      request() {
+        if (!opts.client.supports("foldingRangeProvider")) return;
+        const generation = ++this.generation;
+        const doc = this.view.state.doc;
+        void opts.client
+          .rawRequest<Array<{ startLine?: number; endLine?: number }>>(
+            "textDocument/foldingRange",
+            { textDocument: { uri: opts.documentUri } },
+          )
+          .then((result) => {
+            if (
+              generation !== this.generation ||
+              !Array.isArray(result) ||
+              this.view.state.doc !== doc
+            ) {
+              return;
+            }
+            const ranges: RangeSpan[] = [];
+            for (const item of result) {
+              if (
+                typeof item?.startLine !== "number" ||
+                typeof item?.endLine !== "number"
+              ) {
+                continue;
+              }
+              if (
+                item.startLine < 0 ||
+                item.endLine >= doc.lines ||
+                item.endLine <= item.startLine
+              ) {
+                continue;
+              }
+              ranges.push({
+                from: doc.line(item.startLine + 1).from,
+                to: doc.line(item.endLine + 1).to,
+              });
+            }
+            this.view.dispatch({ effects: setFoldRanges.of(ranges) });
+          })
+          .catch(() => {});
+      }
+    },
+  );
+
+  // Breadcrumbs follow the document symbols around the cursor.
+  const breadcrumbPath = opts.documentPath ?? fileUriToPath(opts.documentUri);
+  const breadcrumbPlugin = ViewPlugin.fromClass(
+    class {
+      symbols: unknown = null;
+      generation = 0;
+      timer: ReturnType<typeof setTimeout> | null = null;
+      constructor(readonly view: EditorView) {
+        this.requestSymbols();
+        this.updateTrail();
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged) this.requestSymbols();
+        if (update.selectionSet || update.docChanged) this.updateTrail();
+      }
+      destroy() {
+        if (this.timer) clearTimeout(this.timer);
+        if (breadcrumbPath) useBreadcrumbStore.getState().set(breadcrumbPath, []);
+      }
+      requestSymbols() {
+        if (!opts.client.supports("documentSymbolProvider")) return;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => {
+          const generation = ++this.generation;
+          void opts.client
+            .rawRequest("textDocument/documentSymbol", {
+              textDocument: { uri: opts.documentUri },
+            })
+            .then((result) => {
+              if (generation !== this.generation) return;
+              this.symbols = result;
+              this.updateTrail();
+            })
+            .catch(() => {});
+        }, 250);
+      }
+      updateTrail() {
+        if (!breadcrumbPath) return;
+        const head = this.view.state.selection.main.head;
+        const line = this.view.state.doc.lineAt(head).number - 1;
+        useBreadcrumbStore
+          .getState()
+          .set(breadcrumbPath, breadcrumbTrail(this.symbols, line));
+      }
+    },
+  );
+
+  // Rename through the same workspace-edit path as code actions so edits to
+  // other files are applied too.
+  const openRenamePrompt = async (view: EditorView) => {
+    const renameProvider = (
+      opts.client.capabilities as
+        | { renameProvider?: { prepareProvider?: boolean } | boolean }
+        | undefined
+    )?.renameProvider;
+    if (!renameProvider) {
+      toast.info("This language server does not support rename.");
+      return;
+    }
+    const pos = view.state.selection.main.head;
+    let placeholder = "";
+    if (typeof renameProvider === "object" && renameProvider.prepareProvider) {
+      const prepared = await opts.client.rawRequest<
+        { range?: LspRange; placeholder?: string } | LspRange
+      >("textDocument/prepareRename", atCursor(view));
+      if (!prepared) return;
+      if ("placeholder" in prepared && typeof prepared.placeholder === "string") {
+        placeholder = prepared.placeholder;
+      } else if ("start" in prepared) {
+        placeholder = view.state.sliceDoc(
+          offsetOf(view, prepared.start),
+          offsetOf(view, prepared.end),
+        );
+      }
+    } else {
+      const word = view.state.wordAt(pos);
+      placeholder = word ? view.state.sliceDoc(word.from, word.to) : "";
+    }
+    const coords = view.coordsAtPos(pos);
+    const box = document.createElement("div");
+    box.className = "cm-lsp-rename";
+    box.style.cssText = `position:fixed;z-index:60;display:flex;gap:6px;padding:6px 8px;border-radius:6px;background:var(--popover,#1f2937);color:var(--popover-foreground,#e5e7eb);border:1px solid var(--border,#374151);box-shadow:0 6px 20px rgba(0,0,0,0.25);${
+      coords ? `left:${coords.left}px;top:${coords.bottom + 6}px;` : "left:20px;top:20px;"
+    }`;
+    const input = document.createElement("input");
+    input.value = placeholder;
+    input.style.cssText =
+      "font:inherit;font-size:12px;padding:2px 6px;min-width:180px;background:var(--background,#111827);color:inherit;border:1px solid var(--border,#374151);border-radius:4px;";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Rename";
+    button.style.cssText = "font:inherit;font-size:12px;cursor:pointer;";
+    box.append(input, button);
+    document.body.appendChild(box);
+    input.focus();
+    input.select();
+    const cleanup = () => box.remove();
+    const submit = () => {
+      const newName = input.value.trim();
+      if (!newName) {
+        cleanup();
+        return;
+      }
+      cleanup();
+      void opts.client
+        .rawRequest<WorkspaceEditPayload>("textDocument/rename", {
+          textDocument: { uri: opts.documentUri },
+          position: positionAt(view, pos),
+          newName,
+        })
+        .then((edit) => (edit ? applyWorkspaceEdit(view, edit) : null))
+        .catch(() => {});
+    };
+    button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      submit();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        cleanup();
+        view.focus();
+      }
+    });
+  };
+
+  const workspaceDiagnostics = async (view: EditorView) => {
+    if (!opts.client.supports("diagnosticProvider")) {
+      toast.info("This language server does not support workspace diagnostics.");
+      return;
+    }
+    const result = await opts.client.rawRequest("workspace/diagnostic", {
+      previousResultIds: [],
+    });
+    const diagnostics = flattenWorkspaceDiagnostics(result);
+    if (diagnostics.length === 0) {
+      toast.success("No workspace diagnostics reported.");
+      return;
+    }
+    const items: LocationItem[] = diagnostics.map((diagnostic) => ({
+      uri: diagnostic.uri,
+      line: diagnostic.range.start.line,
+      character: diagnostic.range.start.character,
+      label: `${label(diagnostic.uri, diagnostic.range.start.line)} ${
+        diagnostic.severity === 1
+          ? "error"
+          : diagnostic.severity === 2
+            ? "warning"
+            : "info"
+      }: ${diagnostic.message}`,
+    }));
+    openLocationsPanel(view, {
+      title: "Workspace diagnostics",
+      items,
+      onPick: (item) => navigate(view, item.uri, item.line, item.character),
+    });
+  };
+
+  const expandSelection = async (view: EditorView) => {
+    const selection = view.state.selection.main;
+    const result = await opts.client.rawRequest<
+      Array<{ range?: LspRange; parent?: unknown }>
+    >("textDocument/selectionRange", {
+      textDocument: { uri: opts.documentUri },
+      positions: [positionAt(view, selection.head)],
+    });
+    const first = Array.isArray(result) ? result[0] : null;
+    if (!first?.range) return;
+    const chain: RangeSpan[] = [];
+    let node: { range?: LspRange; parent?: unknown } | null = first;
+    while (node?.range?.start && node.range.end) {
+      chain.push({
+        from: offsetOf(view, node.range.start),
+        to: offsetOf(view, node.range.end),
+      });
+      node =
+        (node.parent as { range?: LspRange; parent?: unknown } | null) ?? null;
+    }
+    const target = nextSelectionRange(chain, {
+      from: selection.from,
+      to: selection.to,
+    });
+    if (!target) return;
+    view.dispatch({
+      selection: { anchor: target.from, head: target.to },
+      effects: EditorView.scrollIntoView(target.from, { y: "center" }),
+    });
+  };
+
   return [
+    Prec.highest(
+      keymap.of([
+        {
+          key: "F2",
+          preventDefault: true,
+          run: (view) => {
+            void openRenamePrompt(view);
+            return true;
+          },
+        },
+      ]),
+    ),
     locationsPanel,
     lspExtendedTheme,
     highlightField,
     inlayField,
     linkTargetField,
+    linkedRangesField,
+    serverFoldField,
+    serverFoldService,
     highlightPlugin,
     semanticPlugin,
     inlayPlugin,
     linksPlugin,
+    linkedEditingPlugin,
+    codeLensPlugin,
+    foldRangesPlugin,
+    breadcrumbPlugin,
     keymap.of([
       {
         key: "Ctrl-F12",
@@ -892,6 +1659,22 @@ export function extendedLspInteractions(opts: {
         preventDefault: true,
         run: (view) => {
           void typeHierarchy(view);
+          return true;
+        },
+      },
+      {
+        key: "Shift-Alt-e",
+        preventDefault: true,
+        run: (view) => {
+          void expandSelection(view);
+          return true;
+        },
+      },
+      {
+        key: "Mod-Shift-m",
+        preventDefault: true,
+        run: (view) => {
+          void workspaceDiagnostics(view);
           return true;
         },
       },

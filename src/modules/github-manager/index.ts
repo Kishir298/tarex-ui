@@ -64,6 +64,19 @@ export type RepoIdentity = {
 
 export type ConflictStrategy = "keep_local" | "take_remote";
 
+export type GitHubDeviceStart = {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+};
+
+export type GitHubDevicePoll =
+  | { status: "pending" | "slowDown" | "expired" | "denied" }
+  | { status: "authorized"; token: string }
+  | { status: "failed"; message: string };
+
 /** One-line summary for the Settings window. Pure. */
 export function summarizeSync(report: SyncReport): string {
   const parts = [
@@ -92,6 +105,22 @@ export async function listGithubAccounts(): Promise<GithubAccount[]> {
 
 export async function connectGithubAccount(token: string): Promise<GithubAccount> {
   return invoke<GithubAccount>("github_manager_connect", { token });
+}
+
+export async function startGithubDeviceLogin(
+  clientId: string,
+): Promise<GitHubDeviceStart> {
+  return invoke<GitHubDeviceStart>("github_manager_device_start", { clientId });
+}
+
+export async function pollGithubDeviceLogin(
+  clientId: string,
+  deviceCode: string,
+): Promise<GitHubDevicePoll> {
+  return invoke<GitHubDevicePoll>("github_manager_device_poll", {
+    clientId,
+    deviceCode,
+  });
 }
 
 export async function removeGithubAccount(login: string): Promise<void> {

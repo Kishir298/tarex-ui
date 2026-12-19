@@ -405,6 +405,8 @@ pub fn run() {
             modules::github_manager::github_manager_resolve_conflict,
             modules::github_manager::github_manager_duplicate_repo,
             modules::github_manager::github_manager_identities,
+            modules::github_manager::github_manager_device_start,
+            modules::github_manager::github_manager_device_poll,
             modules::terminal_clipboard::terminal_clipboard_read,
             modules::shared_storage::shared_storage_paths,
             modules::shared_storage::imported_commands_read,

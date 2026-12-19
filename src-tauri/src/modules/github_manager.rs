@@ -24,6 +24,9 @@ use crate::modules::secrets::{self, SecretsState};
 use crate::modules::workspace::WorkspaceRegistry;
 
 const GITHUB_API: &str = "https://api.github.com";
+const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
+const DEVICE_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+const DEVICE_SCOPE: &str = "repo";
 const REGISTRY_DIR: &str = "github";
 const ACCOUNTS_FILE: &str = "accounts.json";
 const REPOS_FILE: &str = "repos.json";
@@ -54,6 +57,27 @@ pub struct RepoRecord {
 struct ReposFile {
     #[serde(default)]
     identities: BTreeMap<String, RepoRecord>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLoginStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum DeviceLoginPoll {
+    Pending,
+    SlowDown,
+    Expired,
+    Denied,
+    Authorized { token: String },
+    Failed { message: String },
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -135,6 +159,87 @@ pub struct IdentityDto {
 
 fn token_account(login: &str) -> String {
     format!("github-token:{login}")
+}
+
+fn valid_client_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn valid_device_code(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn parse_device_login_start(value: &serde_json::Value) -> Result<DeviceLoginStart, String> {
+    let read = |key: &str| {
+        value
+            .get(key)
+            .and_then(|item| item.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let device_code = read("device_code");
+    let user_code = read("user_code");
+    let verification_uri = read("verification_uri");
+    if device_code.is_empty() || user_code.is_empty() || verification_uri.is_empty() {
+        let error = read("error");
+        return Err(if error.is_empty() {
+            "GitHub did not return a device sign-in code".to_string()
+        } else {
+            format!("GitHub device sign-in failed: {error}")
+        });
+    }
+    Ok(DeviceLoginStart {
+        device_code,
+        user_code,
+        verification_uri,
+        expires_in: value
+            .get("expires_in")
+            .and_then(|item| item.as_u64())
+            .unwrap_or(900),
+        interval: value
+            .get("interval")
+            .and_then(|item| item.as_u64())
+            .unwrap_or(5),
+    })
+}
+
+fn parse_device_login_poll(value: &serde_json::Value) -> DeviceLoginPoll {
+    if let Some(token) = value
+        .get("access_token")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        return DeviceLoginPoll::Authorized {
+            token: token.to_string(),
+        };
+    }
+    match value
+        .get("error")
+        .and_then(|item| item.as_str())
+        .unwrap_or_default()
+    {
+        "authorization_pending" => DeviceLoginPoll::Pending,
+        "slow_down" => DeviceLoginPoll::SlowDown,
+        "expired_token" => DeviceLoginPoll::Expired,
+        "access_denied" => DeviceLoginPoll::Denied,
+        other => DeviceLoginPoll::Failed {
+            message: if other.is_empty() {
+                "GitHub device sign-in failed".to_string()
+            } else {
+                format!("GitHub device sign-in failed: {other}")
+            },
+        },
+    }
 }
 
 fn valid_login(login: &str) -> bool {
@@ -575,6 +680,70 @@ pub async fn github_manager_accounts(
         });
     }
     Ok(out)
+}
+
+/// Start the GitHub OAuth device flow. The caller supplies its OAuth app
+/// client ID; the user visits the returned URL and enters `user_code`, while
+/// the renderer polls `github_manager_device_poll` until a token is issued.
+#[tauri::command]
+pub async fn github_manager_device_start(client_id: String) -> Result<DeviceLoginStart, String> {
+    let client_id = client_id.trim().to_string();
+    if !valid_client_id(&client_id) {
+        return Err(
+            "Enter a valid GitHub OAuth app client ID (letters, digits, dot, - or _).".into(),
+        );
+    }
+    let client = github_client()?;
+    let body = format!("client_id={client_id}&scope={DEVICE_SCOPE}");
+    let response = client
+        .post(DEVICE_CODE_URL)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| format!("GitHub device sign-in request failed: {error}"))?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "GitHub device sign-in returned {}",
+            status.as_u16()
+        ));
+    }
+    parse_device_login_start(&value)
+}
+
+/// Poll one step of the GitHub OAuth device flow.
+#[tauri::command]
+pub async fn github_manager_device_poll(
+    client_id: String,
+    device_code: String,
+) -> Result<DeviceLoginPoll, String> {
+    let client_id = client_id.trim().to_string();
+    let device_code = device_code.trim().to_string();
+    if !valid_client_id(&client_id) {
+        return Err("invalid GitHub OAuth app client ID".into());
+    }
+    if !valid_device_code(&device_code) {
+        return Err("invalid GitHub device code".into());
+    }
+    let client = github_client()?;
+    let body = format!(
+        "client_id={client_id}&device_code={device_code}&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
+    );
+    let response = client
+        .post(DEVICE_TOKEN_URL)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| format!("GitHub device sign-in request failed: {error}"))?;
+    let text = response.text().await.unwrap_or_default();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(parse_device_login_poll(&value))
 }
 
 /// Connect a GitHub account: validate the token, store it in the OS keychain,
@@ -1030,6 +1199,62 @@ mod tests {
         assert!(status_changes("").is_empty());
         assert_eq!(parse_ahead_behind("2\t3\n"), (2, 3));
         assert_eq!(parse_ahead_behind("garbage"), (0, 0));
+    }
+
+    #[test]
+    fn device_login_start_parses_github_response() {
+        let value = serde_json::json!({
+            "device_code": "abc123",
+            "user_code": "ABCD-1234",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 900,
+            "interval": 5
+        });
+        let start = parse_device_login_start(&value).unwrap();
+        assert_eq!(start.device_code, "abc123");
+        assert_eq!(start.user_code, "ABCD-1234");
+        assert_eq!(start.interval, 5);
+        assert!(parse_device_login_start(&serde_json::json!({ "error": "unauthorized" })).is_err());
+    }
+
+    #[test]
+    fn device_login_poll_covers_all_states() {
+        assert_eq!(
+            parse_device_login_poll(&serde_json::json!({ "error": "authorization_pending" })),
+            DeviceLoginPoll::Pending
+        );
+        assert_eq!(
+            parse_device_login_poll(&serde_json::json!({ "error": "slow_down" })),
+            DeviceLoginPoll::SlowDown
+        );
+        assert_eq!(
+            parse_device_login_poll(&serde_json::json!({ "error": "expired_token" })),
+            DeviceLoginPoll::Expired
+        );
+        assert_eq!(
+            parse_device_login_poll(&serde_json::json!({ "error": "access_denied" })),
+            DeviceLoginPoll::Denied
+        );
+        assert_eq!(
+            parse_device_login_poll(&serde_json::json!({ "access_token": "gho_abc" })),
+            DeviceLoginPoll::Authorized {
+                token: "gho_abc".into()
+            }
+        );
+        assert!(matches!(
+            parse_device_login_poll(&serde_json::json!({ "error": "boom" })),
+            DeviceLoginPoll::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn device_login_validates_client_id_and_code() {
+        assert!(valid_client_id("Iv1.abc123_-"));
+        assert!(!valid_client_id(""));
+        assert!(!valid_client_id("bad id"));
+        assert!(!valid_client_id("bad&scope=repo"));
+        assert!(valid_device_code("abc123"));
+        assert!(!valid_device_code("bad code"));
     }
 
     #[test]

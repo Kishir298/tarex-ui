@@ -1,24 +1,29 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { openExternalUrl } from "@/lib/external-link";
 import {
   type ConflictStrategy,
   connectGithubAccount,
   describeConflict,
   duplicateGithubRepo,
+  type GitHubDeviceStart,
   type GithubAccount,
   type GithubRepo,
   listGithubAccounts,
   listGithubIdentities,
   listGithubRepos,
+  pollGithubDeviceLogin,
   type PullResult,
   type RepoIdentity,
   removeGithubAccount,
   resolveGithubConflict,
+  startGithubDeviceLogin,
+  type SyncReport,
   summarizeSync,
   syncGithubAccount,
 } from "@/modules/github-manager";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
@@ -51,6 +56,22 @@ export function GitHubSection() {
   const [identities, setIdentities] = useState<RepoIdentity[]>([]);
   const [conflicts, setConflicts] = useState<Record<string, PullResult>>({});
   const [duplicateParent, setDuplicateParent] = useState<Record<string, string>>({});
+  const [oauthClientId, setOauthClientId] = useState(() => {
+    try {
+      return window.localStorage.getItem("tarex-github-oauth-client-id") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [deviceLogin, setDeviceLogin] = useState<GitHubDeviceStart | null>(null);
+  const deviceRunRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      deviceRunRef.current += 1;
+    },
+    [],
+  );
 
   const loadManager = useCallback(async () => {
     try {
@@ -105,12 +126,109 @@ export function GitHubSection() {
       setAccountToken("");
       toast.success(`Connected GitHub account ${account.login}`);
       await loadManager();
+      // Clone every repository into Documents/GitHub/<username> right away.
+      try {
+        const report = await syncGithubAccount(account.login);
+        toast.success(`GitHub sync for ${account.login}: ${summarizeSync(report)}`);
+      } catch (cause) {
+        setError(`Connected ${account.login}, but cloning repositories failed: ${String(cause)}`);
+      }
     } catch (cause) {
       setError(String(cause));
     } finally {
       setConnecting(false);
     }
   }, [accountToken, loadManager]);
+
+  const startDeviceLogin = useCallback(async () => {
+    const clientId = oauthClientId.trim();
+    if (!clientId) {
+      setError("Enter a GitHub OAuth app client ID first.");
+      return;
+    }
+    setConnecting(true);
+    setError(null);
+    try {
+      try {
+        window.localStorage.setItem("tarex-github-oauth-client-id", clientId);
+      } catch {
+        // Storage may be unavailable; the ID is only a convenience value.
+      }
+      const started = await startGithubDeviceLogin(clientId);
+      setDeviceLogin(started);
+      setConnecting(false);
+      const run = ++deviceRunRef.current;
+      let intervalMs = Math.max(5, started.interval) * 1000;
+      const expiresAt = Date.now() + started.expiresIn * 1000;
+      const poll = async (): Promise<void> => {
+        if (deviceRunRef.current !== run) return;
+        if (Date.now() >= expiresAt) {
+          setDeviceLogin(null);
+          setError("GitHub sign-in code expired. Start sign-in again.");
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        if (deviceRunRef.current !== run) return;
+        try {
+          const result = await pollGithubDeviceLogin(
+            clientId,
+            started.deviceCode,
+          );
+          if (result.status === "pending") {
+            await poll();
+            return;
+          }
+          if (result.status === "slowDown") {
+            intervalMs += 5000;
+            await poll();
+            return;
+          }
+          if (result.status === "authorized") {
+            const account = await connectGithubAccount(result.token);
+            setDeviceLogin(null);
+            toast.success(`Signed in as ${account.login}`);
+            await loadManager();
+            try {
+              const report = await invoke<SyncReport>(
+                "github_manager_sync_account",
+                { login: account.login },
+              );
+              toast.success(
+                `GitHub sync for ${account.login}: ${summarizeSync(report)}`,
+              );
+            } catch (cause) {
+              setError(
+                `Signed in as ${account.login}, but cloning repositories failed: ${String(cause)}`,
+              );
+            }
+            return;
+          }
+          setDeviceLogin(null);
+          setError(
+            result.status === "expired"
+              ? "GitHub sign-in code expired. Start sign-in again."
+              : result.status === "denied"
+                ? "GitHub sign-in was denied."
+                : result.status === "failed"
+                  ? result.message
+                  : "GitHub sign-in did not complete.",
+          );
+        } catch (cause) {
+          setDeviceLogin(null);
+          setError(String(cause));
+        }
+      };
+      void poll();
+    } catch (cause) {
+      setConnecting(false);
+      setError(String(cause));
+    }
+  }, [loadManager, oauthClientId]);
+
+  const cancelDeviceLogin = useCallback(() => {
+    deviceRunRef.current += 1;
+    setDeviceLogin(null);
+  }, []);
 
   const syncAccount = useCallback(
     async (login: string) => {
@@ -233,24 +351,64 @@ export function GitHubSection() {
 
       <SettingRow
         title="GitHub accounts"
-        description="Each account gets its own folder under Documents/GitHub named after its GitHub username. All repositories are cloned into that folder."
+        description="Each account gets its own folder under Documents/GitHub named after its GitHub username. All repositories are cloned into that folder. Sign in with a GitHub OAuth app client ID, or paste a token with repo scope."
       >
-        <div className="flex items-center gap-2">
-          <Input
-            type="password"
-            value={accountToken}
-            onChange={(event) => setAccountToken(event.target.value)}
-            placeholder="ghp_... (repo scope)"
-            className="h-8 w-[260px] font-mono text-[11px]"
-            aria-label="GitHub account access token"
-          />
-          <Button
-            size="sm"
-            disabled={connecting || !accountToken.trim()}
-            onClick={() => void connectAccount()}
-          >
-            {connecting ? "Connecting..." : "Connect account"}
-          </Button>
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            <Input
+              type="password"
+              value={accountToken}
+              onChange={(event) => setAccountToken(event.target.value)}
+              placeholder="ghp_... (repo scope)"
+              className="h-8 w-[260px] font-mono text-[11px]"
+              aria-label="GitHub account access token"
+            />
+            <Button
+              size="sm"
+              disabled={connecting || !accountToken.trim()}
+              onClick={() => void connectAccount()}
+            >
+              {connecting ? "Connecting..." : "Connect account"}
+            </Button>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              value={oauthClientId}
+              onChange={(event) => setOauthClientId(event.target.value)}
+              placeholder="OAuth app client ID (device sign-in)"
+              className="h-8 w-[260px] font-mono text-[11px]"
+              aria-label="GitHub OAuth client ID"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={connecting || !oauthClientId.trim() || deviceLogin !== null}
+              onClick={() => void startDeviceLogin()}
+            >
+              {deviceLogin ? "Waiting for approval..." : "Sign in with GitHub"}
+            </Button>
+            {deviceLogin ? (
+              <Button size="sm" variant="secondary" onClick={cancelDeviceLogin}>
+                Cancel
+              </Button>
+            ) : null}
+          </div>
+          {deviceLogin ? (
+            <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+              <span>Enter code</span>
+              <strong className="font-mono text-foreground">
+                {deviceLogin.userCode}
+              </strong>
+              <span>at</span>
+              <button
+                type="button"
+                className="text-primary underline"
+                onClick={() => void openExternalUrl(deviceLogin.verificationUri)}
+              >
+                {deviceLogin.verificationUri}
+              </button>
+            </div>
+          ) : null}
         </div>
       </SettingRow>
 

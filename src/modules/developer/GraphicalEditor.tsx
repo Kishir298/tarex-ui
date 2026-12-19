@@ -245,9 +245,20 @@ export function GraphicalEditor({
                   borderRadius:
                     element.kind === "button" || element.kind === "container" ? 8 : 4,
                   display: "flex",
-                  alignItems: element.kind === "button" ? "center" : "flex-start",
-                  justifyContent: element.kind === "button" ? "center" : "flex-start",
-                  padding: element.kind === "input" ? "0 8px" : undefined,
+                  alignItems:
+                    element.kind === "button" ||
+                    element.kind === "image" ||
+                    element.kind === "input"
+                      ? "center"
+                      : "flex-start",
+                  justifyContent:
+                    element.align === "left"
+                      ? "flex-start"
+                      : element.align === "right"
+                        ? "flex-end"
+                        : "center",
+                  padding: element.padding,
+                  textAlign: element.align,
                   whiteSpace: "pre-wrap",
                 }}
               >
@@ -353,6 +364,36 @@ export function GraphicalEditor({
                     }
                     className="mt-1 w-full rounded-md border border-border/70 bg-background px-2 py-1 text-foreground"
                   />
+                </label>
+                <label className="block">
+                  <span className="text-muted-foreground">Padding</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={selected.padding}
+                    onChange={(event) =>
+                      patchSelected({
+                        padding: Math.max(0, Number(event.target.value) || 0),
+                      })
+                    }
+                    className="mt-1 w-full rounded-md border border-border/70 bg-background px-2 py-1 text-foreground"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-muted-foreground">Alignment</span>
+                  <select
+                    value={selected.align}
+                    onChange={(event) =>
+                      patchSelected({
+                        align: event.target.value as DesignElement["align"],
+                      })
+                    }
+                    className="mt-1 w-full rounded-md border border-border/70 bg-background px-2 py-1 text-foreground"
+                  >
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                  </select>
                 </label>
               </div>
             </div>

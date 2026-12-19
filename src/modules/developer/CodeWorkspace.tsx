@@ -89,7 +89,7 @@ export function CodeWorkspace({
         )}
       </div>
       <div className="text-[10.5px] text-muted-foreground">
-        Ctrl+S saves the file and updates previews in real time.
+        Changes save automatically and update the graphical editor and preview in real time.
       </div>
     </div>
   );

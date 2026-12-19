@@ -13,6 +13,7 @@ import {
   type DesignHistory,
   defaultDesign,
   designToHtml,
+  designToReact,
   isHtmlPath,
   parseDesign,
   redoHistory,
@@ -51,6 +52,10 @@ const SKIP_TREE = new Set([
 function joinPath(base: string, child: string): string {
   if (base.endsWith("/") || base.endsWith("\\")) return `${base}${child}`;
   return `${base}/${child}`;
+}
+
+function samePath(a: string, b: string): boolean {
+  return a.replace(/\\/g, "/") === b.replace(/\\/g, "/");
 }
 
 function TreeNode({
@@ -168,6 +173,11 @@ export function DeveloperWorkbench() {
   const design = history.present;
   const designRef = useRef(design);
   designRef.current = design;
+  const designOriginRef = useRef<"graphical" | "code">("graphical");
+  const lastPersistedRef = useRef<DesignDocument | null>(null);
+  const lastPersistPathRef = useRef<string | null>(null);
+  const filePathRef = useRef<string | null>(null);
+  filePathRef.current = filePath;
 
   const loadStatus = useCallback(async () => {
     try {
@@ -248,25 +258,44 @@ export function DeveloperWorkbench() {
     };
   }, [status?.exists, status?.root, designPath, designLoaded]);
 
-  // Persist the design and its generated component code after edits settle.
+  // Persist the design and its generated React component code as soon as an
+  // edit commits. Graph edits regenerate the component file; edits made in
+  // the code editor write only the design state so non-visual code survives.
   useEffect(() => {
     if (!designPath || !designLoaded || !status?.exists) return;
+    if (lastPersistPathRef.current !== designPath) {
+      lastPersistPathRef.current = designPath;
+      lastPersistedRef.current = design;
+      return;
+    }
+    if (lastPersistedRef.current === design) return;
+    const origin = designOriginRef.current;
+    const generated = designToReact(design);
     const timer = window.setTimeout(() => {
+      lastPersistedRef.current = design;
       invoke("fs_write_file", {
         path: designPath,
         content: JSON.stringify(design, null, 2),
         workspace: null,
         source: "developer",
       }).catch((cause) => setError(String(cause)));
-      if (designCodePath) {
+      if (designCodePath && origin === "graphical") {
         invoke("fs_write_file", {
           path: designCodePath,
-          content: designToHtml(design),
+          content: generated,
           workspace: null,
           source: "developer",
-        }).catch((cause) => setError(String(cause)));
+        })
+          .then(() => {
+            const open = filePathRef.current;
+            if (open && samePath(open, designCodePath)) {
+              setFileContent(generated);
+              setFileDirty(false);
+            }
+          })
+          .catch((cause) => setError(String(cause)));
       }
-    }, 500);
+    }, 15);
     return () => window.clearTimeout(timer);
   }, [design, designPath, designCodePath, designLoaded, status?.exists]);
 
@@ -290,25 +319,54 @@ export function DeveloperWorkbench() {
     }
   }, []);
 
-  const saveFile = useCallback(async () => {
-    if (!filePath) return;
-    setSaving(true);
-    try {
-      await invoke("fs_write_file", {
-        path: filePath,
-        content: fileContent,
-        workspace: null,
-        source: "developer",
-      });
-      setFileDirty(false);
-      await invoke("dev_codespace_notify_change", { path: filePath });
-      setMessage(`Saved ${filePath.split(/[\\/]/).slice(-1)[0]}`);
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setSaving(false);
-    }
-  }, [fileContent, filePath]);
+  const saveFile = useCallback(
+    async (announce = true) => {
+      if (!filePath) return;
+      setSaving(true);
+      try {
+        await invoke("fs_write_file", {
+          path: filePath,
+          content: fileContent,
+          workspace: null,
+          source: "developer",
+        });
+        setFileDirty(false);
+        await invoke("dev_codespace_notify_change", { path: filePath });
+        if (announce) setMessage(`Saved ${filePath.split(/[\\/]/).slice(-1)[0]}`);
+      } catch (cause) {
+        setError(String(cause));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [fileContent, filePath],
+  );
+
+  // Live save: every code change is written almost immediately so the
+  // graphical editor and preview follow the code editor without Ctrl+S.
+  useEffect(() => {
+    if (!filePath || !fileDirty || saving) return;
+    const timer = window.setTimeout(() => {
+      void saveFile(false);
+    }, 20);
+    return () => window.clearTimeout(timer);
+  }, [fileDirty, filePath, saving, saveFile]);
+
+  const handleCodeChange = useCallback(
+    (next: string) => {
+      setFileContent(next);
+      setFileDirty(true);
+      const open = filePathRef.current;
+      if (open && designCodePath && samePath(open, designCodePath)) {
+        const parsed = codeToDesign(next);
+        if (parsed && JSON.stringify(parsed) !== JSON.stringify(designRef.current)) {
+          designOriginRef.current = "code";
+          setHistory((current) => commitHistory(current, parsed));
+        }
+      }
+    },
+    [designCodePath],
+  );
 
   // Watch the codespace so changes from other windows or tools refresh this one.
   useEffect(() => {
@@ -319,7 +377,7 @@ export function DeveloperWorkbench() {
     void invoke("fs_watch_add", { paths: [root], workspace: null }).catch(() => {});
     const refresh = async (paths: string[]) => {
       if (stopped) return;
-      if (designPath && paths.some((p) => p.replace(/\\/g, "/") === designPath.replace(/\\/g, "/"))) {
+      if (designPath && paths.some((p) => samePath(p, designPath))) {
         try {
           const result = await invoke<{ kind: string; content?: string }>("fs_read_file", {
             path: designPath,
@@ -327,13 +385,16 @@ export function DeveloperWorkbench() {
           });
           if (result.kind === "text" && result.content) {
             const parsed = parseDesign(JSON.parse(result.content));
-            if (parsed) setHistory((current) => commitHistory(current, parsed));
+            if (parsed && JSON.stringify(parsed) !== JSON.stringify(designRef.current)) {
+              designOriginRef.current = "code";
+              setHistory((current) => commitHistory(current, parsed));
+            }
           }
         } catch {
           // Ignore a transient partial write.
         }
       }
-      if (designCodePath && paths.some((p) => p.replace(/\\/g, "/") === designCodePath.replace(/\\/g, "/"))) {
+      if (designCodePath && paths.some((p) => samePath(p, designCodePath))) {
         // Code edits to the generated component update the graphical editor.
         try {
           const result = await invoke<{ kind: string; content?: string }>("fs_read_file", {
@@ -343,6 +404,7 @@ export function DeveloperWorkbench() {
           if (result.kind === "text" && result.content) {
             const parsed = codeToDesign(result.content);
             if (parsed && JSON.stringify(parsed) !== JSON.stringify(designRef.current)) {
+              designOriginRef.current = "code";
               setHistory((current) => commitHistory(current, parsed));
             }
           }
@@ -544,10 +606,17 @@ export function DeveloperWorkbench() {
   }, [status?.exists, status?.hasUndeployedChanges]);
 
   const commit = useCallback((next: DesignDocument) => {
+    designOriginRef.current = "graphical";
     setHistory((current) => commitHistory(current, next));
   }, []);
-  const undo = useCallback(() => setHistory((current) => undoHistory(current)), []);
-  const redo = useCallback(() => setHistory((current) => redoHistory(current)), []);
+  const undo = useCallback(() => {
+    designOriginRef.current = "graphical";
+    setHistory((current) => undoHistory(current));
+  }, []);
+  const redo = useCallback(() => {
+    designOriginRef.current = "graphical";
+    setHistory((current) => redoHistory(current));
+  }, []);
   const previewHtml = useMemo(() => designToHtml(design), [design]);
   const canPreviewHtml = isHtmlPath(filePath);
   const showingHtmlPreview = previewMode === "html" && canPreviewHtml;
@@ -787,11 +856,8 @@ export function DeveloperWorkbench() {
                 content={fileContent}
                 dirty={fileDirty}
                 saving={saving}
-                onChange={(next) => {
-                  setFileContent(next);
-                  setFileDirty(true);
-                }}
-                onSave={() => void saveFile()}
+                onChange={handleCodeChange}
+                onSave={() => void saveFile(true)}
               />
             </section>
 

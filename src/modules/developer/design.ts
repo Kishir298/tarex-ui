@@ -6,6 +6,8 @@ export type ElementKind =
   | "image"
   | "container";
 
+export type ElementAlign = "left" | "center" | "right";
+
 export type DesignElement = {
   id: string;
   kind: ElementKind;
@@ -17,6 +19,8 @@ export type DesignElement = {
   background: string;
   color: string;
   fontSize: number;
+  padding: number;
+  align: ElementAlign;
 };
 
 export type DesignDocument = {
@@ -40,7 +44,10 @@ export const ELEMENT_PALETTE: { kind: ElementKind; label: string }[] = [
 
 const ELEMENT_DEFAULTS: Record<
   ElementKind,
-  Pick<DesignElement, "label" | "width" | "height" | "background" | "color" | "fontSize">
+  Pick<
+    DesignElement,
+    "label" | "width" | "height" | "background" | "color" | "fontSize" | "padding" | "align"
+  >
 > = {
   heading: {
     label: "Heading",
@@ -49,6 +56,8 @@ const ELEMENT_DEFAULTS: Record<
     background: "transparent",
     color: "#111827",
     fontSize: 24,
+    padding: 0,
+    align: "left",
   },
   text: {
     label: "Text paragraph",
@@ -57,6 +66,8 @@ const ELEMENT_DEFAULTS: Record<
     background: "transparent",
     color: "#374151",
     fontSize: 14,
+    padding: 0,
+    align: "left",
   },
   button: {
     label: "Button",
@@ -65,6 +76,8 @@ const ELEMENT_DEFAULTS: Record<
     background: "#2563eb",
     color: "#ffffff",
     fontSize: 14,
+    padding: 0,
+    align: "center",
   },
   input: {
     label: "Input",
@@ -73,6 +86,8 @@ const ELEMENT_DEFAULTS: Record<
     background: "#ffffff",
     color: "#111827",
     fontSize: 14,
+    padding: 8,
+    align: "left",
   },
   image: {
     label: "Image",
@@ -81,6 +96,8 @@ const ELEMENT_DEFAULTS: Record<
     background: "#e5e7eb",
     color: "#6b7280",
     fontSize: 12,
+    padding: 0,
+    align: "center",
   },
   container: {
     label: "Container",
@@ -89,6 +106,8 @@ const ELEMENT_DEFAULTS: Record<
     background: "#f3f4f6",
     color: "#111827",
     fontSize: 12,
+    padding: 8,
+    align: "left",
   },
 };
 
@@ -116,6 +135,8 @@ export function defaultDesign(): DesignDocument {
         background: "transparent",
         color: "#111827",
         fontSize: 24,
+        padding: 0,
+        align: "left",
       },
       {
         id: nextElementId(),
@@ -128,6 +149,8 @@ export function defaultDesign(): DesignDocument {
         background: "transparent",
         color: "#374151",
         fontSize: 14,
+        padding: 0,
+        align: "left",
       },
     ],
   };
@@ -170,6 +193,11 @@ export function parseDesign(raw: unknown): DesignDocument | null {
       ? (el.kind as ElementKind)
       : null;
     if (!kind || typeof el.id !== "string" || typeof el.label !== "string") continue;
+    const defaults = ELEMENT_DEFAULTS[kind];
+    const align: ElementAlign =
+      el.align === "left" || el.align === "center" || el.align === "right"
+        ? el.align
+        : defaults.align;
     elements.push({
       id: el.id,
       kind,
@@ -181,6 +209,8 @@ export function parseDesign(raw: unknown): DesignDocument | null {
       background: typeof el.background === "string" ? el.background : "transparent",
       color: typeof el.color === "string" ? el.color : "#111827",
       fontSize: Number.isFinite(el.fontSize) ? Number(el.fontSize) : 14,
+      padding: Number.isFinite(el.padding) ? Math.max(0, Number(el.padding)) : defaults.padding,
+      align,
     });
   }
   return {
@@ -211,7 +241,7 @@ export function isHtmlPath(path: string | null): boolean {
 }
 
 /** Generated component code file shared with the code editor. */
-export const DESIGN_CODE_FILE = "design.generated.html";
+export const DESIGN_CODE_FILE = "design.generated.tsx";
 
 function unescapeHtml(value: string): string {
   return value
@@ -222,26 +252,120 @@ function unescapeHtml(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
-/** Renders the design as standalone HTML for the preview iframe and code editor. */
+function baseCss(el: DesignElement): string {
+  return `position:absolute;left:${el.x}px;top:${el.y}px;width:${el.width}px;height:${el.height}px;box-sizing:border-box;font-family:system-ui,sans-serif;font-size:${el.fontSize}px;color:${escapeHtml(el.color)};background:${escapeHtml(el.background)};padding:${el.padding}px;text-align:${el.align};`;
+}
+
+/** Renders the design as standalone HTML for the preview iframe. */
 export function designToHtml(doc: DesignDocument): string {
   const parts = doc.elements.map((el) => {
-    const base = `position:absolute;left:${el.x}px;top:${el.y}px;width:${el.width}px;height:${el.height}px;box-sizing:border-box;font-family:system-ui,sans-serif;font-size:${el.fontSize}px;color:${escapeHtml(el.color)};background:${escapeHtml(el.background)};`;
+    const base = baseCss(el);
     const label = escapeHtml(el.label);
     const meta = ` data-tarex-id="${escapeHtml(el.id)}" data-tarex-kind="${el.kind}" data-tarex-label="${label}"`;
     switch (el.kind) {
       case "button":
         return `<button${meta} style="${base}border:0;border-radius:8px;cursor:pointer;">${label}</button>`;
       case "input":
-        return `<input${meta} style="${base}border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;" value="${label}" readonly />`;
+        return `<input${meta} style="${base}border:1px solid #cbd5e1;border-radius:6px;" value="${label}" readonly />`;
       case "image":
-        return `<div${meta} style="${base}display:flex;align-items:center;justify-content:center;border:1px dashed #9ca3af;border-radius:6px;">${label}</div>`;
+        return `<div${meta} style="${base}display:flex;align-items:center;justify-content:${el.align === "left" ? "flex-start" : el.align === "right" ? "flex-end" : "center"};border:1px dashed #9ca3af;border-radius:6px;">${label}</div>`;
       case "container":
-        return `<div${meta} style="${base}border:1px solid #e5e7eb;border-radius:8px;padding:8px;">${label}</div>`;
+        return `<div${meta} style="${base}border:1px solid #e5e7eb;border-radius:8px;">${label}</div>`;
       default:
         return `<div${meta} style="${base}white-space:pre-wrap;overflow:hidden;">${label}</div>`;
     }
   });
   return `<!doctype html><html><head><meta charset="utf-8" /></head><body style="margin:0;background:${escapeHtml(doc.background)};"><div data-tarex-canvas="1" style="position:relative;width:${doc.width}px;height:${doc.height}px;overflow:hidden;">${parts.join("")}</div></body></html>`;
+}
+
+function jsxString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function reactStyle(el: DesignElement): string {
+  const pairs: [string, string][] = [
+    ["position", jsxString("absolute")],
+    ["left", String(el.x)],
+    ["top", String(el.y)],
+    ["width", String(el.width)],
+    ["height", String(el.height)],
+    ["boxSizing", jsxString("border-box")],
+    ["fontFamily", jsxString("system-ui, sans-serif")],
+    ["fontSize", String(el.fontSize)],
+    ["color", jsxString(el.color)],
+    ["background", jsxString(el.background)],
+    ["padding", String(el.padding)],
+    ["textAlign", jsxString(el.align)],
+  ];
+  switch (el.kind) {
+    case "button":
+      pairs.push(
+        ["border", jsxString("0")],
+        ["borderRadius", "8"],
+        ["cursor", jsxString("pointer")],
+      );
+      break;
+    case "input":
+      pairs.push(
+        ["border", jsxString("1px solid #cbd5e1")],
+        ["borderRadius", "6"],
+      );
+      break;
+    case "image":
+      pairs.push(
+        ["border", jsxString("1px dashed #9ca3af")],
+        ["borderRadius", "6"],
+      );
+      break;
+    case "container":
+      pairs.push(
+        ["border", jsxString("1px solid #e5e7eb")],
+        ["borderRadius", "8"],
+      );
+      break;
+    default:
+      pairs.push(["whiteSpace", jsxString("pre-wrap")], ["overflow", jsxString("hidden")]);
+  }
+  return `{ ${pairs.map(([key, value]) => `${key}: ${value}`).join(", ")} }`;
+}
+
+/**
+ * Generates a React component from the design. The code editor shows this
+ * file and the graphical editor parses it back, so canvas, code and preview
+ * share one project state. Pure.
+ */
+export function designToReact(doc: DesignDocument): string {
+  const elements = doc.elements.map((el) => {
+    const meta = `data-tarex-id={${jsxString(el.id)}} data-tarex-kind={${jsxString(el.kind)}} data-tarex-label={${jsxString(el.label)}}`;
+    const attrs = `${meta} style={${reactStyle(el)}}`;
+    const child = `{${jsxString(el.label)}}`;
+    switch (el.kind) {
+      case "button":
+        return `      <button ${attrs}>${child}</button>`;
+      case "input":
+        return `      <input ${attrs} value={${jsxString(el.label)}} readOnly />`;
+      case "image":
+        return `      <div ${attrs} className="tarex-image">${child}</div>`;
+      case "container":
+        return `      <div ${attrs} className="tarex-container">${child}</div>`;
+      default:
+        return `      <div ${attrs}>${child}</div>`;
+    }
+  });
+  return [
+    "// Generated by the Tarex visual editor. Visual and non-visual changes here",
+    "// update the graphical editor and preview when this file is saved.",
+    "export default function GeneratedDesign() {",
+    "  return (",
+    `    <div data-tarex-root="1" style={{ background: ${jsxString(doc.background)} }}>`,
+    `      <div data-tarex-canvas="1" style={{ position: "relative", width: ${doc.width}, height: ${doc.height}, overflow: "hidden" }}>`,
+    ...elements,
+    "      </div>",
+    "    </div>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
 }
 
 function styleNumber(style: string, key: string): number | null {
@@ -254,9 +378,11 @@ function styleValue(style: string, key: string): string | null {
   return match ? unescapeHtml(match[1].trim()) : null;
 }
 
-/** Parses generated component code back into a design. Pure. */
-export function codeToDesign(html: string): DesignDocument | null {
-  if (!html.includes("data-tarex-canvas")) return null;
+function normalizeAlign(value: string | null | undefined, fallback: ElementAlign): ElementAlign {
+  return value === "left" || value === "center" || value === "right" ? value : fallback;
+}
+
+function parseHtmlDesign(html: string): DesignDocument | null {
   const canvas = html.match(
     /<div[^>]*data-tarex-canvas="1"[^>]*style="([^"]*)"/,
   );
@@ -276,6 +402,7 @@ export function codeToDesign(html: string): DesignDocument | null {
       : null;
     if (!kind) continue;
     const style = match[4];
+    const defaults = ELEMENT_DEFAULTS[kind];
     elements.push({
       id: unescapeHtml(match[1]),
       kind,
@@ -287,9 +414,102 @@ export function codeToDesign(html: string): DesignDocument | null {
       background: styleValue(style, "background") ?? "transparent",
       color: styleValue(style, "color") ?? "#111827",
       fontSize: styleNumber(style, "font-size") ?? 14,
+      padding: styleNumber(style, "padding") ?? defaults.padding,
+      align: normalizeAlign(styleValue(style, "text-align"), defaults.align),
     });
   }
   return { width, height, background, elements };
+}
+
+const JSX_STRING = /^("(?:\\.|[^"\\])*")$/;
+
+function decodeJsxString(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!JSX_STRING.test(trimmed)) return null;
+  try {
+    const value = JSON.parse(trimmed);
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Parses a JSX style object literal (`key: value, ...`) into CSS-like pairs. Pure. */
+export function parseJsxStyleObject(body: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const pattern = /([A-Za-z][A-Za-z0-9]*)\s*:\s*("(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?)/g;
+  for (const match of body.matchAll(pattern)) {
+    const raw = match[2];
+    if (raw.startsWith('"')) {
+      const decoded = decodeJsxString(raw);
+      if (decoded !== null) out[match[1]] = decoded;
+    } else {
+      out[match[1]] = raw;
+    }
+  }
+  return out;
+}
+
+function jsxNumber(style: Record<string, string>, key: string): number | null {
+  const raw = style[key];
+  if (raw === undefined) return null;
+  const match = raw.match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+function parseReactDesign(code: string): DesignDocument | null {
+  const canvas = code.match(
+    /<div[^>]*data-tarex-canvas="1"[^>]*style=\{\{([^}]*)\}\}/,
+  );
+  if (!canvas) return null;
+  const canvasStyle = parseJsxStyleObject(canvas[1]);
+  const width = jsxNumber(canvasStyle, "width") ?? CANVAS_WIDTH;
+  const height = jsxNumber(canvasStyle, "height") ?? CANVAS_HEIGHT;
+  let background = "#ffffff";
+  const root = code.match(
+    /<div[^>]*data-tarex-root="1"[^>]*style=\{\{([^}]*)\}\}/,
+  );
+  if (root) {
+    const rootStyle = parseJsxStyleObject(root[1]);
+    background = rootStyle.background ?? background;
+  }
+  const elements: DesignElement[] = [];
+  const pattern =
+    /<(?:button|input|div)\s+data-tarex-id=\{("(?:\\.|[^"\\])*")\}\s+data-tarex-kind=\{("(?:\\.|[^"\\])*")\}\s+data-tarex-label=\{("(?:\\.|[^"\\])*")\}\s+style=\{\{([^}]*)\}\}/g;
+  for (const match of code.matchAll(pattern)) {
+    const id = decodeJsxString(match[1]);
+    const rawKind = decodeJsxString(match[2]);
+    const label = decodeJsxString(match[3]);
+    if (id === null || rawKind === null || label === null) continue;
+    const kind = ELEMENT_PALETTE.some((entry) => entry.kind === rawKind)
+      ? (rawKind as ElementKind)
+      : null;
+    if (!kind) continue;
+    const style = parseJsxStyleObject(match[4]);
+    const defaults = ELEMENT_DEFAULTS[kind];
+    elements.push({
+      id,
+      kind,
+      label,
+      x: jsxNumber(style, "left") ?? 0,
+      y: jsxNumber(style, "top") ?? 0,
+      width: jsxNumber(style, "width") ?? 120,
+      height: jsxNumber(style, "height") ?? 40,
+      background: style.background ?? "transparent",
+      color: style.color ?? "#111827",
+      fontSize: jsxNumber(style, "fontSize") ?? 14,
+      padding: jsxNumber(style, "padding") ?? defaults.padding,
+      align: normalizeAlign(style.textAlign, defaults.align),
+    });
+  }
+  return { width, height, background, elements };
+}
+
+/** Parses generated HTML or React code back into a design. Pure. */
+export function codeToDesign(code: string): DesignDocument | null {
+  if (!code.includes("data-tarex-canvas")) return null;
+  if (code.includes("style={{")) return parseReactDesign(code);
+  return parseHtmlDesign(code);
 }
 
 export type DesignHistory = {

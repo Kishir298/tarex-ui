@@ -104,9 +104,12 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
     copies in `github` under the app data dir, fast-forward pulls with conflict
     reporting instead of overwrites, keep-local/take-GitHub conflict resolution
     after a native confirmation, and copy-on-duplicate that never moves the
-    original. Frontend `src/modules/github-manager/` auto-pulls on app start and
-    folder open (60 s throttle per repository folder); Settings > GitHub shows
-    accounts, repositories and tracked copies.
+    original. OAuth device-flow sign-in
+    (`github_manager_device_start` / `github_manager_device_poll`) works with a
+    user-supplied OAuth App client ID; connecting an account clones all its
+    repositories. Frontend `src/modules/github-manager/` auto-pulls on app
+    start and folder open (60 s throttle per repository folder); Settings >
+    GitHub shows accounts, repositories and tracked copies.
   - Frontend `src/modules/developer/` renders the Developer window when the URL
     has `?dev=1`: drag-and-drop graphical editor with undo/redo, HTML preview
     with undo/redo, codespace file tree, CodeMirror editor with undo/redo and
@@ -114,13 +117,15 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
     module is lazy-loaded so the eager bundle budget stays green.
   - `modules/lsp/` language-server sessions. `lib/extended.ts` adds
     declaration, implementation, type definition, document/workspace symbols,
-    code actions (quick fixes, organize imports, extract), signature help,
-    document highlights, semantic tokens, inlay hints, document links and
-    call/type hierarchy on top of the library's definition, references, rename,
-    hover, completion, diagnostics and formatting. Not implemented: linked
-    editing, inline values (needs DAP), server-provided code lenses, and
-    server-provided folding/selection ranges (CodeMirror's native folding and
-    selection expansion are used).
+    code actions (with the selection's diagnostics for quick fixes; cross-file
+    workspace edits use guarded fs commands), cross-file rename, signature
+    help, document highlights, semantic tokens, inlay hints, document links,
+    call/type hierarchy, linked editing, code lenses, server folding ranges,
+    selection-range expansion, document-symbol breadcrumbs above the editor
+    (`breadcrumbStore.ts`) and workspace diagnostics on top of the library's
+    definition, references, rename, hover, completion, diagnostics and
+    formatting. Not implemented: inline values (needs DAP). Workspace symbols
+    and workspace diagnostics depend on server support.
   - `modules/control.rs` CLI control server.
   - `modules/agent.rs` agent notification hooks.
   - `modules/shared_storage.rs` app storage paths and legacy import trigger.

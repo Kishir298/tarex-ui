@@ -699,3 +699,40 @@ Audit report: `docs/audits/MILESTONE_2026-12-12.md` (second pass section).
       ranges are not implemented; GUI inspection of the new Settings sections,
       GitHub sign-in and the Developer recovery toast was not performed (no
       runnable bundle; Smart App Control blocks the local Windows build).
+
+## Phase 15 - LSP completion, OAuth device sign-in and feature report (2026-12-19)
+
+Full feature-by-feature status report: `docs/audits/FEATURE_STATUS_2026-12-19.md`.
+
+- [x] LSP: linked editing (`textDocument/linkedEditingRange`), code lenses
+      (`textDocument/codeLens` with resolve/execute), server folding ranges fed
+      into CodeMirror's fold service, selection-range expansion
+      (`Shift-Alt-E`), breadcrumbs from document symbols above the editor,
+      workspace diagnostics (`Mod-Shift-M`, `workspace/diagnostic`), and
+      advertised capabilities in `client.ts`.
+- [x] LSP: code actions now include the diagnostics overlapping the selection
+      so quick fixes appear; workspace edits to other files are read and
+      written through the guarded `fs_read_file` / `fs_write_file` commands;
+      `F2` rename uses the same cross-file workspace-edit path.
+- [x] GitHub Manager: OAuth device-flow sign-in (`github_manager_device_start`
+      and `github_manager_device_poll`, device-code UI in Settings > GitHub);
+      connecting an account now syncs/clones all repositories automatically.
+      Device sign-in needs a user-supplied GitHub OAuth App client ID.
+- [x] Reviewed the `FilesMenu.tsx` right-click change (stop propagation to the
+      desktop terminal menu) and committed it separately.
+- [x] Frontend: `pnpm check-types` pass; `pnpm lint` exit 0 (94 warnings,
+      1 info; unchanged from Phase 14); `pnpm test` 205 files passed, 1 skipped
+      file, 1521 passed, 1 skipped test (extended.test.ts 21, manager.test.ts
+      6); `pnpm build` pass; `pnpm size` pass after raising the total client JS
+      budget from 1560 KB to 1580 KB (measured 1.56 MB gzipped, 2.33 kB over
+      the old limit); release script checks 4/4 pass.
+- [x] Rust (WSL): `cargo fmt --check` pass; focused
+      `cargo test --locked github_manager::` 9 passed (including 3 device-flow
+      tests); full `cargo test --locked` pass (tarex lib 459 passed, 1 ignored;
+      integration suites 29, 4, 2, 27, 3, 9, 7, 15, 10 passed);
+      `cargo clippy --all-targets --locked -- -D warnings` pass.
+- [ ] Limits: inline values need DAP (not started); GUI verification on the
+      three platforms and of the visual/code loop was not performed; the
+      Developer window still shares the main app process; workspace symbol
+      search has no text query box; the visual editor generates HTML/CSS, not
+      React.

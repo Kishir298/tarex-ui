@@ -210,8 +210,10 @@ filesystem path, pulls tracked copies when the app opens, and pulls a
 repository when its folder opens. Pulls only fast-forward and never overwrite
 local changes; conflicting copies show a decision instead. Duplicating a
 repository copies it to a new folder and keeps the original in place. Account
-tokens are stored in the OS keychain and never in settings files. The same
-section stores the pull request token and lists recent releases.
+tokens are stored in the OS keychain and never in settings files. Device
+sign-in with GitHub is available when an OAuth App client ID is entered; the
+client ID is not a secret. The same section stores the pull request token and
+lists recent releases.
 
 Development builds and development releases remain separate from stable
 Tarex. `pnpm release:dev` still publishes a `dev-*` prerelease from the

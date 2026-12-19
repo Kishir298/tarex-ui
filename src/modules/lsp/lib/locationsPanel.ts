@@ -13,6 +13,10 @@ type PanelSpec = {
   title: string;
   items: LocationItem[];
   onPick: (item: LocationItem) => void;
+  /** Shows a text query box above the list. */
+  query?: boolean;
+  /** Optional backing query. Without it, items are filtered by label. */
+  onQuery?: (query: string) => LocationItem[] | Promise<LocationItem[]>;
 };
 
 export const setLocationList = StateEffect.define<PanelSpec | null>();
@@ -46,41 +50,106 @@ function createPanel(view: EditorView, spec: PanelSpec): Panel {
 
   const header = document.createElement("div");
   header.className = "cm-lsp-locations-header";
-  header.textContent = `${spec.title} (${spec.items.length})`;
   dom.appendChild(header);
+
+  let items = spec.items.slice();
+  let active = 0;
+  let rows: HTMLElement[] = [];
+  let querySeq = 0;
+
+  const headerText = () => {
+    header.textContent = `${spec.title} (${items.length})`;
+  };
+
+  const pick = (i: number) => {
+    const item = items[i];
+    if (!item) return;
+    closePanel(view);
+    spec.onPick(item);
+  };
+
+  const renderActive = () => {
+    rows.forEach((row, index) => {
+      row.classList.toggle("cm-lsp-locations-active", index === active);
+    });
+    rows[active]?.scrollIntoView({ block: "nearest" });
+  };
 
   const list = document.createElement("ul");
   list.tabIndex = 0;
   dom.appendChild(list);
 
-  let active = 0;
-  const rows: HTMLElement[] = spec.items.map((item, i) => {
-    const li = document.createElement("li");
-    li.textContent = item.label;
-    li.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      pick(i);
+  const renderRows = () => {
+    list.textContent = "";
+    rows = items.map((item, i) => {
+      const li = document.createElement("li");
+      li.textContent = item.label;
+      li.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        pick(i);
+      });
+      list.appendChild(li);
+      return li;
     });
-    list.appendChild(li);
-    return li;
-  });
-
-  const renderActive = () => {
-    rows.forEach((row, i) => {
-      row.classList.toggle("cm-lsp-locations-active", i === active);
-    });
-    rows[active]?.scrollIntoView({ block: "nearest" });
+    active = Math.min(active, Math.max(0, items.length - 1));
+    headerText();
+    renderActive();
   };
 
-  const pick = (i: number) => {
-    const item = spec.items[i];
-    closePanel(view);
-    spec.onPick(item);
+  const applyQuery = async (query: string) => {
+    const seq = ++querySeq;
+    if (!spec.onQuery) {
+      const needle = query.trim().toLowerCase();
+      items = needle
+        ? spec.items.filter((item) => item.label.toLowerCase().includes(needle))
+        : spec.items.slice();
+      active = 0;
+      renderRows();
+      return;
+    }
+    try {
+      const found = spec.onQuery(query);
+      const result = found instanceof Promise ? await found : found;
+      if (seq !== querySeq) return;
+      items = result;
+      active = 0;
+      renderRows();
+    } catch {
+      // Keep the current list if the query fails.
+    }
   };
+
+  let input: HTMLInputElement | null = null;
+  if (spec.query) {
+    input = document.createElement("input");
+    input.type = "text";
+    input.className = "cm-lsp-locations-query";
+    input.placeholder = "Search...";
+    input.setAttribute("aria-label", `${spec.title} search`);
+    let timer: number | null = null;
+    input.addEventListener("input", () => {
+      if (timer !== null) window.clearTimeout(timer);
+      const value = input?.value ?? "";
+      timer = window.setTimeout(() => void applyQuery(value), 120);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        pick(active);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closePanel(view);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        list.focus();
+      }
+    });
+    dom.insertBefore(input, list);
+  }
 
   list.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") {
-      active = Math.min(active + 1, spec.items.length - 1);
+      active = Math.min(active + 1, items.length - 1);
       renderActive();
     } else if (e.key === "ArrowUp") {
       active = Math.max(active - 1, 0);
@@ -95,10 +164,10 @@ function createPanel(view: EditorView, spec: PanelSpec): Panel {
     e.preventDefault();
   });
 
-  renderActive();
+  renderRows();
   return {
     dom,
-    mount: () => list.focus(),
+    mount: () => (input ? input.focus() : list.focus()),
   };
 }
 

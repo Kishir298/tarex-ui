@@ -141,6 +141,13 @@ export function symbolItems(uri: string, result: unknown): LocationItem[] {
   return items;
 }
 
+/** Filters symbol panel items by a case-insensitive label match. Pure. */
+export function filterSymbols(items: LocationItem[], query: string): LocationItem[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return items;
+  return items.filter((item) => item.label.toLowerCase().includes(needle));
+}
+
 /** Turns call/type hierarchy calls into panel items. Pure. */
 export function hierarchyItems(
   parent: { name?: unknown; uri?: unknown; range?: LspRange } | null,
@@ -591,10 +598,23 @@ export function extendedLspInteractions(opts: {
   };
 
   const workspaceSymbols = async (view: EditorView) => {
-    const result = await opts.client.rawRequest("workspace/symbol", {
-      query: "",
+    const load = async (query: string) => {
+      const result = await opts.client.rawRequest("workspace/symbol", { query });
+      const items = symbolItems("", result);
+      return filterSymbols(items, query).sort((a, b) => a.label.localeCompare(b.label));
+    };
+    const items = await load("");
+    if (items.length === 0) {
+      toast("No workspace symbols found");
+      return;
+    }
+    openLocationsPanel(view, {
+      title: "Workspace symbols",
+      items,
+      query: true,
+      onPick: (item) => navigate(view, item.uri, item.line, item.character),
+      onQuery: (query) => load(query),
     });
-    showItems(view, "Workspace symbols", symbolItems("", result));
   };
 
   const applyWorkspaceEdit = async (

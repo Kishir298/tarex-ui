@@ -382,6 +382,22 @@ const chrome = EditorView.theme({
       color: "var(--muted-foreground)",
       borderBottom: "1px solid var(--border)",
     },
+    "& .cm-lsp-locations-query": {
+      display: "block",
+      width: "calc(100% - 12px)",
+      margin: "6px",
+      padding: "4px 8px",
+      fontFamily: "inherit",
+      fontSize: "11.5px",
+      color: "var(--foreground)",
+      backgroundColor: "var(--background)",
+      border: "1px solid var(--border)",
+      borderRadius: "5px",
+      outline: "none",
+      "&:focus": {
+        borderColor: "color-mix(in srgb, var(--ring) 60%, var(--border))",
+      },
+    },
     "& ul": {
       listStyle: "none",
       margin: "0",

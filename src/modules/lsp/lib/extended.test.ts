@@ -4,6 +4,7 @@ import {
   breadcrumbTrail,
   decodeSemanticTokens,
   editsForUri,
+  filterSymbols,
   flattenWorkspaceDiagnostics,
   foreignEditCount,
   formatSignatureHelp,
@@ -72,6 +73,22 @@ describe("normalizeLocations", () => {
 
   it("returns an empty list for null", () => {
     expect(normalizeLocations(null)).toEqual([]);
+  });
+});
+
+describe("filterSymbols", () => {
+  const items = [
+    { uri: "file:///a.ts", line: 0, character: 0, label: "renderApp" },
+    { uri: "file:///b.ts", line: 2, character: 1, label: "parseConfig" },
+  ];
+
+  it("filters symbols by a case-insensitive label match", () => {
+    expect(filterSymbols(items, "APP")).toEqual([items[0]]);
+    expect(filterSymbols(items, "config")).toEqual([items[1]]);
+  });
+
+  it("returns every symbol for an empty query", () => {
+    expect(filterSymbols(items, "   ")).toEqual(items);
   });
 });
 

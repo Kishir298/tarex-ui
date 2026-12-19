@@ -18,7 +18,7 @@ use crate::modules::audit;
 
 const DEV_IDENTIFIER: &str = "io.github.kishir298.tarex-ui.dev";
 const DEV_PRODUCT_NAME: &str = "Tarex UI Development";
-const DEV_SECRET_SERVICE: &str = "tarex-ai-dev";
+pub(crate) const DEV_SECRET_SERVICE: &str = "tarex-ai-dev";
 const ROOT_DIR: &str = "development";
 const CONFIG_FILE: &str = "tauri.dev.conf.json";
 const WORKSPACE_FILE: &str = "workspace.json";
@@ -59,6 +59,14 @@ struct SavedWorkspace {
 }
 
 pub(crate) fn dev_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    // The isolated Developer process runs with its own data directory, so the
+    // dev root is passed through explicitly to keep pointing at the same
+    // codespace and preserved environments.
+    if let Some(configured) = std::env::var_os("TAREX_DEV_ROOT") {
+        if !configured.is_empty() {
+            return Ok(PathBuf::from(configured));
+        }
+    }
     let data = crate::modules::shared_storage::data_dir(app)?;
     Ok(data.join(ROOT_DIR))
 }

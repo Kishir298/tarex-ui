@@ -116,7 +116,16 @@ pub fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 pub fn storage_paths(app: &tauri::AppHandle) -> Result<SharedStoragePaths, String> {
     let paths = app.path();
     let data = data_dir(app)?;
-    let config = paths.app_config_dir().map_err(|e| e.to_string())?;
+    // `TAREX_CONFIG_DIR` lets the isolated Developer process use its own
+    // configuration directory without touching the stable app's config.
+    let config = match std::env::var_os("TAREX_CONFIG_DIR") {
+        Some(configured) if !configured.is_empty() => {
+            let path = PathBuf::from(configured);
+            fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            path
+        }
+        _ => paths.app_config_dir().map_err(|e| e.to_string())?,
+    };
     let local_data = paths.app_local_data_dir().map_err(|e| e.to_string())?;
     let summary = ensure_import(&data, &config);
     let credentials_available = !credentials_handled(&data)

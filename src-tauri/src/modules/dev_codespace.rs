@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,8 +30,15 @@ use crate::modules::workspace::WorkspaceRegistry;
 const CODESPACE_DIR: &str = "codespace";
 const PRESERVED_DIR: &str = "preserved";
 const METADATA_FILE: &str = "codespace.json";
+const PID_FILE: &str = "developer.pid";
 const WINDOW_LABEL: &str = "dev-codespace";
 const WINDOW_TITLE: &str = "Tarex-UI (Developer)";
+const DEV_WINDOW_ENV: &str = "TAREX_DEV_WINDOW";
+const DEV_ROOT_ENV: &str = "TAREX_DEV_ROOT";
+const DEV_DATA_ENV: &str = "TAREX_DATA_DIR";
+const DEV_CONFIG_ENV: &str = "TAREX_CONFIG_DIR";
+const DEV_SECRET_ENV: &str = "TAREX_SECRET_SERVICE";
+const DEV_INSTANCE_ENV: &str = "TAREX_DEV_INSTANCE";
 
 /// Never copied in either direction: VCS metadata, dependencies, build output,
 /// local credentials and generated release artifacts.
@@ -87,6 +95,8 @@ pub struct DevCodespaceState {
     /// Serializes create/deploy/cleanup so a closing window cannot delete files
     /// while a deploy is still copying them.
     lock: Arc<Mutex<()>>,
+    /// Handle to the separate Developer process spawned by the stable app.
+    window_child: Arc<Mutex<Option<Child>>>,
 }
 
 impl DevCodespaceState {
@@ -95,6 +105,56 @@ impl DevCodespaceState {
     pub(crate) fn lock_handle(&self) -> Arc<Mutex<()>> {
         self.lock.clone()
     }
+}
+
+/// True inside the process that was spawned to host only the Developer
+/// window. That process has its own data directory, config directory, keychain
+/// service and no updater channel.
+fn is_dev_window_process() -> bool {
+    std::env::var_os(DEV_WINDOW_ENV).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+fn pid_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(dev_root(app)?.join(PID_FILE))
+}
+
+/// PID recorded by the running Developer process, if that process is alive.
+fn running_developer_pid(app: &AppHandle) -> Option<u32> {
+    let path = pid_path(app).ok()?;
+    let contents = fs::read_to_string(path).ok()?;
+    let pid = contents.trim().parse::<u32>().ok()?;
+    crate::modules::control::process_is_alive(pid).then_some(pid)
+}
+
+fn record_developer_pid(app: &AppHandle, pid: u32) {
+    if let Ok(path) = pid_path(app) {
+        let _ = fs::write(path, pid.to_string());
+    }
+}
+
+fn clear_developer_pid(app: &AppHandle) {
+    if let Ok(path) = pid_path(app) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn child_is_alive(state: &DevCodespaceState) -> bool {
+    let Ok(mut guard) = state.window_child.lock() else {
+        return false;
+    };
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(None) => return true,
+            _ => *guard = None,
+        }
+    }
+    false
+}
+
+fn developer_window_open(app: &AppHandle, state: &DevCodespaceState) -> bool {
+    app.get_webview_window(WINDOW_LABEL).is_some()
+        || child_is_alive(state)
+        || running_developer_pid(app).is_some()
 }
 
 fn codespace_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -348,7 +408,7 @@ fn resolve_source(app: &AppHandle, source: Option<String>) -> Result<PathBuf, St
     }
 }
 
-fn status(app: &AppHandle) -> Result<DevCodespaceStatus, String> {
+fn status(app: &AppHandle, state: &DevCodespaceState) -> Result<DevCodespaceStatus, String> {
     let root = codespace_root(app)?;
     let metadata = read_metadata(app);
     let exists = root.is_dir();
@@ -370,7 +430,7 @@ fn status(app: &AppHandle) -> Result<DevCodespaceStatus, String> {
         root: root.to_string_lossy().into_owned(),
         source: (!metadata.source.is_empty()).then_some(metadata.source),
         exists,
-        window_open: app.get_webview_window(WINDOW_LABEL).is_some(),
+        window_open: developer_window_open(app, state),
         generated_files: metadata.generated_files,
         changed_files,
         has_undeployed_changes: changed_files > 0,
@@ -410,7 +470,7 @@ pub async fn dev_codespace_start(
                 root.display()
             ),
         );
-        return status(&app);
+        return status(&app, &state);
     }
     let baseline = tree_hashes(&source)?;
     let copied = copy_tree(&source, &root)?;
@@ -436,38 +496,57 @@ pub async fn dev_codespace_start(
             root.display()
         ),
     );
-    status(&app)
+    status(&app, &state)
 }
 
 #[tauri::command]
 pub fn dev_codespace_status(
     app: AppHandle,
-    _state: State<'_, DevCodespaceState>,
+    state: State<'_, DevCodespaceState>,
 ) -> Result<DevCodespaceStatus, String> {
-    status(&app)
+    status(&app, &state)
 }
 
-/// Opens the Developer window. The window loads the same frontend with
-/// `?dev=1`, renders the graphical editor and codespace file view, and sets its
-/// title to "Tarex-UI (Developer)". Closing it removes the codespace.
-#[tauri::command]
-pub async fn dev_codespace_open_window(
-    app: AppHandle,
-    _state: State<'_, DevCodespaceState>,
-    registry: State<'_, WorkspaceRegistry>,
+/// Spawns the Tarex UI executable as a separate Developer process. The process
+/// receives its own data directory, configuration directory, keychain service,
+/// instance marker (no updater) and an instruction to open only the Developer
+/// window. It never edits the stable window state.
+fn spawn_developer_process(app: &AppHandle) -> Result<Child, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("could not locate the Tarex UI executable: {error}"))?;
+    let root = dev_root(app)?;
+    let mut command = Command::new(&exe);
+    command
+        .env(DEV_WINDOW_ENV, "1")
+        .env(DEV_ROOT_ENV, &root)
+        .env(DEV_DATA_ENV, root.join("data"))
+        .env(DEV_CONFIG_ENV, root.join("config"))
+        .env(
+            DEV_SECRET_ENV,
+            crate::modules::dev_workspace::DEV_SECRET_SERVICE,
+        )
+        .env(DEV_INSTANCE_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+        .spawn()
+        .map_err(|error| format!("could not start the Developer process: {error}"))
+}
+
+/// Creates the Developer window inside a process started with
+/// `TAREX_DEV_WINDOW=1` and removes the hidden stable window. Called from app
+/// setup.
+pub(crate) fn start_developer_window_process(
+    app: &AppHandle,
+    registry: &WorkspaceRegistry,
 ) -> Result<(), String> {
-    let root = codespace_root(&app)?;
-    if !root.is_dir() {
-        return Err("Start the development environment first.".into());
-    }
-    let _ = registry.authorize(&root);
-    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-        let _ = window.show();
-        let _ = window.set_focus();
-        return Ok(());
+    let root = codespace_root(app)?;
+    if root.is_dir() {
+        let _ = registry.authorize(&root);
     }
     let window = tauri::WebviewWindowBuilder::new(
-        &app,
+        app,
         WINDOW_LABEL,
         tauri::WebviewUrl::App("index.html?dev=1".into()),
     )
@@ -478,10 +557,10 @@ pub async fn dev_codespace_open_window(
     .build()
     .map_err(|error| error.to_string())?;
 
-    // Closing the window keeps the codespace for crash recovery. The
-    // frontend asks the user to keep, preserve or discard it before closing.
+    let handle = app.clone();
     window.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) {
+            clear_developer_pid(&handle);
             audit::record(
                 "dev-codespace",
                 "allowed",
@@ -489,7 +568,60 @@ pub async fn dev_codespace_open_window(
             );
         }
     });
-    audit::record("dev-codespace", "allowed", "open developer window");
+    // The stable window from the shared config is never shown in this process.
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.destroy();
+    }
+    record_developer_pid(app, std::process::id());
+    audit::record("dev-codespace", "allowed", "open separate developer window");
+    Ok(())
+}
+
+/// Opens the Developer window. The stable app spawns the Tarex UI executable
+/// as a separate, isolated Developer process that opens only the window titled
+/// "Tarex-UI (Developer)". Inside that process this command just shows the
+/// existing window. Closing the window keeps the codespace for recovery.
+#[tauri::command]
+pub async fn dev_codespace_open_window(
+    app: AppHandle,
+    state: State<'_, DevCodespaceState>,
+    registry: State<'_, WorkspaceRegistry>,
+) -> Result<(), String> {
+    let root = codespace_root(&app)?;
+    if !root.is_dir() {
+        return Err("Start the development environment first.".into());
+    }
+    let _ = registry.authorize(&root);
+    if is_dev_window_process() {
+        if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        return Ok(());
+    }
+    if child_is_alive(&state) {
+        return Ok(());
+    }
+    if let Ok(mut child) = state.window_child.lock() {
+        if let Some(existing) = child.as_mut() {
+            if existing.try_wait().ok().flatten().is_none() {
+                return Ok(());
+            }
+            *child = None;
+        }
+        // A live PID written by an earlier Developer process means its window
+        // is already open; a stale PID is simply replaced when we spawn.
+        if running_developer_pid(&app).is_some() {
+            return Ok(());
+        }
+        let spawned = spawn_developer_process(&app)?;
+        *child = Some(spawned);
+    }
+    audit::record(
+        "dev-codespace",
+        "allowed",
+        "spawn separate developer process",
+    );
     Ok(())
 }
 
@@ -679,7 +811,7 @@ pub async fn dev_codespace_restore_preserved(
         "allowed",
         &format!("restore preserved={}", candidate.display()),
     );
-    status(&app)
+    status(&app, &state)
 }
 
 /// Delete a preserved environment after explicit confirmation.

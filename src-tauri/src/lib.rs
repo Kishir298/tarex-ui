@@ -304,7 +304,15 @@ pub fn run() {
                 }
                 Err(error) => log::warn!("audit log has no data directory: {error}"),
             }
-            modules::keyboard::install(_app.handle());
+            // The separate Developer process hosts only the Developer window:
+            // it skips global keyboard hooks, the control server and the
+            // stable window presentation, and keeps its own data, config and
+            // keychain through the environment it was started with.
+            let dev_window_process = std::env::var_os("TAREX_DEV_WINDOW")
+                .is_some_and(|value| !value.is_empty() && value != "0");
+            if !dev_window_process {
+                modules::keyboard::install(_app.handle());
+            }
             if let Err(error) = modules::ai_permission::init_store(_app.handle()) {
                 log::warn!("agent permission store unavailable: {error}");
             }
@@ -325,22 +333,35 @@ pub fn run() {
                 }
             });
             registry.replay_asset_grants();
-            #[cfg(target_os = "macos")]
-            modules::window_presentation::macos::install(_app.handle());
-            if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
-                log::warn!("could not start Tarex UI control server: {error}");
+            if !dev_window_process {
+                #[cfg(target_os = "macos")]
+                modules::window_presentation::macos::install(_app.handle());
+                if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone())
+                {
+                    log::warn!("could not start Tarex UI control server: {error}");
+                }
             }
             #[cfg(target_os = "macos")]
-            if let Some(main) = _app.get_webview_window("main") {
-                let handle = _app.handle().clone();
-                main.on_window_event(move |event| {
-                    // CloseRequested can be cancelled by the frontend guard.
-                    if matches!(event, WindowEvent::Destroyed) {
-                        if let Some(settings) = handle.get_webview_window("settings") {
-                            let _ = settings.destroy();
+            if !dev_window_process {
+                if let Some(main) = _app.get_webview_window("main") {
+                    let handle = _app.handle().clone();
+                    main.on_window_event(move |event| {
+                        // CloseRequested can be cancelled by the frontend guard.
+                        if matches!(event, WindowEvent::Destroyed) {
+                            if let Some(settings) = handle.get_webview_window("settings") {
+                                let _ = settings.destroy();
+                            }
                         }
-                    }
-                });
+                    });
+                }
+            }
+            if dev_window_process {
+                let registry = _app.state::<workspace::WorkspaceRegistry>();
+                if let Err(error) =
+                    modules::dev_codespace::start_developer_window_process(_app.handle(), &registry)
+                {
+                    return Err(error.into());
+                }
             }
             Ok(())
         })

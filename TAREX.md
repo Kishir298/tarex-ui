@@ -89,10 +89,15 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
     publish.
   - `modules/dev_codespace.rs` Developer menu codespace: copies the source tree
     into `development/codespace` (skipping `.git`, dependencies, build output,
-    `.secrets`, generated release folders and symlinks), opens the
-    `dev-codespace` window titled `Tarex-UI (Developer)`, deletes the copy on
-    window close, and deploys back to the source checkout only after a native
-    confirmation. Closing the window auto-deletes the environment.
+    `.secrets`, generated release folders and symlinks) and spawns the Tarex UI
+    executable as a separate Developer process (`TAREX_DEV_WINDOW=1`,
+    `TAREX_DEV_ROOT`, `TAREX_DATA_DIR=development/data`,
+    `TAREX_CONFIG_DIR=development/config`, `TAREX_SECRET_SERVICE=tarex-ai-dev`,
+    `TAREX_DEV_INSTANCE=1`). The process opens only the `dev-codespace` window
+    titled `Tarex-UI (Developer)` and records `development/developer.pid` so the
+    stable app knows when it is open. Deploy back to the source checkout needs
+    a native confirmation. Closing the window keeps the environment for
+    recovery; preserve, restore or delete are explicit actions.
   - `modules/github.rs` in-app GitHub integration: resolves `origin` to
     `owner/name`, lists releases, and submits a pull request from the codespace
     (dirty-check, branch creation, commit, token push through environment
@@ -111,10 +116,13 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
     start and folder open (60 s throttle per repository folder); Settings >
     GitHub shows accounts, repositories and tracked copies.
   - Frontend `src/modules/developer/` renders the Developer window when the URL
-    has `?dev=1`: drag-and-drop graphical editor with undo/redo, HTML preview
-    with undo/redo, codespace file tree, CodeMirror editor with undo/redo and
-    save, live filesystem-watcher refresh, Deploy and pull request form. The
-    module is lazy-loaded so the eager bundle budget stays green.
+    has `?dev=1`: drag-and-drop graphical editor with undo/redo and
+    padding/alignment properties, live preview with undo/redo, codespace file
+    tree, CodeMirror editor with undo/redo and automatic live save,
+    filesystem-watcher refresh, Deploy and pull request form. `design.ts`
+    generates and parses both standalone HTML (preview) and a React component
+    (`design.generated.tsx`), so code, canvas and preview share one design
+    state. The module is lazy-loaded so the eager bundle budget stays green.
   - `modules/lsp/` language-server sessions. `lib/extended.ts` adds
     declaration, implementation, type definition, document/workspace symbols,
     code actions (with the selection's diagnostics for quick fixes; cross-file
@@ -124,8 +132,9 @@ open src-tauri/target/release/bundle/macos/Tarex\ UI.app
     selection-range expansion, document-symbol breadcrumbs above the editor
     (`breadcrumbStore.ts`) and workspace diagnostics on top of the library's
     definition, references, rename, hover, completion, diagnostics and
-    formatting. Not implemented: inline values (needs DAP). Workspace symbols
-    and workspace diagnostics depend on server support.
+    formatting. Workspace symbols open in a panel with a text query box that
+    re-queries `workspace/symbol` as you type. Not implemented: inline values
+    (needs DAP). Workspace diagnostics depend on server support.
   - `modules/control.rs` CLI control server.
   - `modules/agent.rs` agent notification hooks.
   - `modules/shared_storage.rs` app storage paths and legacy import trigger.

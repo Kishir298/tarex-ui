@@ -117,11 +117,14 @@ asset-protocol scope. `tauri.conf.json` therefore scopes `assetProtocol` to
   the post-check instead of reaching the new target.
 - **Developer codespace.** The Developer menu copies the Tarex source tree into
   an isolated codespace under the app data directory, skipping `.git`,
-  `node_modules`, build output, secrets and symlinks. Deploy back to the source
-  checkout and pull request submission both require a native confirmation
-  dialog. Closing the Developer window deletes the codespace. The codespace
-  window shares the main capability set and is a developer tool, not a
-  sandbox against a hostile webview.
+  `node_modules`, build output, secrets and symlinks. The Developer window runs
+  in a separate process spawned from the Tarex UI executable with its own data
+  directory, config directory, keychain service, instance marker (no updater)
+  and no control server. Deploy back to the source checkout and pull request
+  submission both require a native confirmation dialog. Closing the Developer
+  window keeps the codespace for recovery. The `dev-codespace` window uses its
+  own narrow capability file and is a developer tool, not a sandbox against a
+  hostile webview.
 - **Secrets** are allowlisted by service and account in
   `src-tauri/src/modules/secrets.rs`.
 - **Legacy import** strips command-bearing settings into a Rust-owned
@@ -217,7 +220,9 @@ failing the user action.
 ## Development instance isolation
 
 `src-tauri/src/modules/dev_workspace.rs` builds and launches a separate Tarex
-instance. Isolation is structural, not a UI toggle:
+instance, and `dev_codespace.rs` spawns the Developer window as a separate
+process with the same environment overrides. Isolation is structural, not a UI
+toggle:
 
 - The dev build config (`development/tauri.dev.conf.json`) sets identifier
   `io.github.kishir298.tarex-ui.dev`, product name `Tarex UI Development`, no
@@ -225,10 +230,13 @@ instance. Isolation is structural, not a UI toggle:
   can neither receive nor publish the stable update channel.
 - `CARGO_TARGET_DIR` points at `development/target`, so the stable build output
   is never overwritten.
-- The launcher sets `TAREX_DATA_DIR=development/data` and
+- The launcher sets `TAREX_DATA_DIR=development/data`,
+  `TAREX_CONFIG_DIR=development/config`, `TAREX_DEV_ROOT=development` and
   `TAREX_SECRET_SERVICE=tarex-ai-dev`. `secrets.rs` maps the renderer's
   `tarex-ai` service to `tarex-ai-dev` only when that environment variable is
   set, so development credentials never read or overwrite stable entries.
+  `TAREX_DEV_ROOT` keeps the Developer process pointed at the same codespace
+  root even though its data directory is different.
 - `dev_workspace_reset` refuses any path that is not the `development`
   directory directly under the app data root.
 - There is no publish command: committing, tagging and releasing remain manual,

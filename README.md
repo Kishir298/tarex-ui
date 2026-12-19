@@ -185,14 +185,17 @@ remain supported so existing profiles and integrations continue to work.
 ## Developer environment and GitHub
 
 The **Developer** button in the top bar copies the Tarex source tree into a
-codespace folder and opens a separate window titled
-`Tarex-UI (Developer)`. That window contains a drag-and-drop graphical editor
-with undo/redo, an HTML preview with undo/redo, a codespace file tree, and a
-code editor with undo/redo and Ctrl+S save. Changes from other windows update
-live through the filesystem watcher. The graphical editor writes its component
-code to `design.generated.html`; editing that file in the code editor and
-saving updates the graphical editor and preview. Closing the window keeps the
-environment. The next app start warns about undeployed changes and offers
+codespace folder and starts the Tarex UI executable as a separate Developer
+process with a window titled `Tarex-UI (Developer)`. That process uses its own
+data folder, configuration folder and keychain service, and has no updater
+channel or control server. The window contains a drag-and-drop graphical editor
+with undo/redo, a live preview with undo/redo, a codespace file tree, and a
+code editor with undo/redo. The graphical editor edits position, size, label,
+background, colour, font size, padding and alignment, and generates a React
+component in `design.generated.tsx`. Editing that file updates the graphical
+editor and preview immediately, and code edits save automatically. Graphical
+edits update the code editor and preview right away. Closing the window keeps
+the environment. The next app start warns about undeployed changes and offers
 Restore or Discard. The environment can also be preserved as a separate local
 copy or deleted explicitly.
 

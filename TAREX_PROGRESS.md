@@ -736,3 +736,40 @@ Full feature-by-feature status report: `docs/audits/FEATURE_STATUS_2026-12-19.md
       Developer window still shares the main app process; workspace symbol
       search has no text query box; the visual editor generates HTML/CSS, not
       React.
+
+## Phase 16 - Close remaining feature gaps (2026-12-19)
+
+Status report updated: `docs/audits/FEATURE_STATUS_2026-12-19.md`.
+
+- [x] Visual editor: added padding and alignment properties (properties
+      panel, canvas, HTML preview and generated code).
+- [x] Visual editor: generates a React component in `design.generated.tsx`
+      (inline CSS); `codeToDesign` parses both React and HTML back into the
+      design. Code-origin edits write only the design state so non-visual code
+      edits in the component file are kept.
+- [x] Live sync: code editor changes parse into the design on every change and
+      autosave within 20 ms; graphical edits write design + React code within
+      15 ms and refresh an open code editor; preview updates immediately.
+      Watcher refreshes no longer commit an identical design, which prevents
+      write/read loops.
+- [x] LSP: workspace symbols open in a panel with a text query box that
+      re-queries `workspace/symbol` and filters labels locally.
+- [x] Developer isolation: the Developer window now runs in a separate process
+      spawned from the Tarex UI executable with its own data directory
+      (`development/data`), config directory (`development/config`), keychain
+      service (`tarex-ai-dev`), instance marker (no updater), no control server,
+      no global keyboard hooks, window title `Tarex-UI (Developer)` and a PID
+      file (`development/developer.pid`) checked by the stable app.
+- [x] Frontend: `pnpm check-types` pass; `pnpm lint` exit 0 (94 warnings,
+      1 info; unchanged); `pnpm test` 205 files passed, 1 skipped file, 1528
+      passed, 1 skipped test (design.test.ts 13, extended.test.ts 23); build
+      pass; `pnpm size` pass (total client JS 1.56 MB gzipped); release script
+      checks 4/4 pass.
+- [x] Rust (WSL): `cargo fmt --check` pass; `cargo test --locked` pass (tarex
+      lib 459 passed, 1 ignored; integration suites 29, 4, 2, 27, 3, 9, 7, 15,
+      10 passed); `cargo clippy --all-targets --locked -- -D warnings` pass.
+- [ ] Limits: inline values still need a debugger/DAP layer (not started); GUI
+      verification on Windows, macOS and Linux was not performed; workspace
+      diagnostics depend on server support; the spawned Developer process uses
+      the installed executable's bundle identifier (the separate dev build has
+      its own).

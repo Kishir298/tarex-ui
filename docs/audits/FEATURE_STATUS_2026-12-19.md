@@ -49,7 +49,7 @@ Remaining limits for this system:
 | Duplicate the Tarex source tree into a codespace | Done | Copies regular files only; skips `.git`, `node_modules`, build output, `.secrets`, generated release folders, and symlinks. |
 | Codespace opens in a new window titled `Tarex-UI (Developer)` | Done | Separate Tauri window with label `dev-codespace` and its own narrow capability file. |
 | Codespace files open beside the graphical editor | Done | Developer window shows the file tree, graphical editor, preview, code editor, and PR form together. |
-| Live updates between codespace files and tools | In progress | A filesystem watcher refreshes open files and the design; graphical edits write `design.generated.html` after a 500 ms debounce. The code editor still needs Ctrl+S to save, so updates are not millisecond-level and are not guaranteed for unsaved code edits. |
+| Live updates between codespace files and tools | Done | Code editor changes parse into the design on every keystroke and autosave within 20 ms. Graphical edits write the design and React code within 15 ms and update the preview immediately. A filesystem watcher refreshes files changed by other windows or tools. |
 | Temporary environment that auto-deletes on close | In progress | The revised requirement replaced auto-delete with recovery. Closing now keeps the environment and prompts when changes are undeployed. Explicit delete, successful deploy, successful PR, or discard removes the active codespace. |
 | Warning before closing with undeployed changes | Done | Close dialog and startup toast offer recovery actions. |
 | Preserve development environment separately | Done | Copies the active codespace to `development/preserved/`; restore or delete from the Developer window. |
@@ -61,29 +61,28 @@ Remaining limits for this system:
 | Saving locally does not commit or submit a PR | Done | File save is local only; no git command runs on save. |
 | Undo/redo in graphical editor, code editor, and preview | Done | Graphical editor and preview use the design history. The code editor uses CodeMirror's own history, so undo in one does not undo actions in the other. |
 | Stable application protection | Done | No development command writes the installed app; deploy writes only the configured source checkout after confirmation. |
-| Developer application isolation | In progress | The isolated development build in `dev_workspace.rs` has its own identifier, product name, config, data directory, keychain service (`tarex-ai-dev`), build target, and no updater channel. The in-process `dev-codespace` window still shares the main app process, data root, and settings. |
+| Developer application isolation | Done | The Developer window runs in its own process spawned from the Tarex UI executable with `TAREX_DEV_WINDOW=1`, its own data directory (`development/data`), config directory (`development/config`), keychain service (`tarex-ai-dev`), instance marker (no updater), no control server, no global keyboard hooks, window title `Tarex-UI (Developer)` and a PID file for open-state checks. The built dev instance in `dev_workspace.rs` also carries its own bundle identifier (`io.github.kishir298.tarex-ui.dev`), product name and build target. The spawned process still uses the installed executable's bundle identifier; the separate dev build provides a different one. |
 | Graphical editor structure (palette, canvas, properties, code, preview) | Done | Palette: heading, text, button, input, image, container. Canvas supports drag from palette, drag to move, select, delete. Properties: label, X, Y, width, height, background, colour, font size. |
-| Visual-code consistency (React and CSS) | In progress | The graphical editor generates standalone HTML with inline CSS in `design.generated.html`, and `codeToDesign` parses edits back. It does not yet generate React component code, and property coverage lacks padding and alignment. |
+| Visual-code consistency (React and CSS) | Done | The graphical editor generates a React component with inline CSS in `design.generated.tsx`, and `codeToDesign` parses both that file and the preview HTML back into the design. Property coverage includes padding and alignment. Code-origin edits write only the design state, so non-visual code edits in `design.generated.tsx` survive. In-memory updates are immediate; disk writes settle within 15–20 ms. |
 
 Remaining limits for this system:
 
-- Milliseconds-level synchronisation is not achieved; code editor changes sync on
-  save.
-- The graphical editor targets HTML/CSS, not React components, and has no
-  padding or alignment properties.
-- The Developer window shares the stable app's process state.
-- GUI verification of the Developer window, undo/redo, and preview was not
-  performed.
+- File writes are debounced 15–20 ms; in-memory canvas, code and preview
+  updates are immediate.
+- GUI verification of the Developer window, separate process, undo/redo, and
+  preview was not performed.
+- The spawned Developer process uses the installed executable's bundle
+  identifier; only the separate dev build has its own identifier.
 
 ## 3. Visual editor properties and sync
 
 | Requirement | Status | Notes |
 | --- | --- | --- |
 | Drag-and-drop components | Done | Palette buttons are draggable; canvas elements are draggable. |
-| Properties panel (Width, Height, Colour, Padding, Alignment) | In progress | Width, height, X, Y, label, background, colour, and font size exist. Padding and alignment do not exist yet. |
+| Properties panel (Width, Height, Colour, Padding, Alignment) | Done | Label, X, Y, width, height, background, colour, font size, padding and alignment (left/center/right) exist in the graphical editor, the HTML preview and the generated React component. |
 | Shared underlying project state | Done | The design document is the single state for canvas, preview, and generated code. |
-| Code editor edits update the graphical editor | In progress | Saving `design.generated.html` is parsed back into the design and updates canvas/preview. Other code files are not parsed into designs. |
-| Graphical edits update code and preview in real time | In progress | Preview updates immediately; generated code is written after a 500 ms debounce. |
+| Code editor edits update the graphical editor | Done | Every change to `design.generated.tsx` is parsed into the design immediately and autosaved within 20 ms, so the canvas and preview update without Ctrl+S. Other code files are not parsed into designs. |
+| Graphical edits update code and preview in real time | Done | Preview updates immediately; the React component and design state are written within 15 ms and an open code editor is refreshed in the same update. |
 | Independent undo/redo per editor | Done | CodeMirror history and design history are separate; clicking undo in the code editor does not undo graphical edits and vice versa. |
 | Preview auto-updates | Done | Preview is rendered from the current design state and the current HTML file content. |
 
@@ -118,7 +117,7 @@ Remaining limits for this system:
 | Call Hierarchy | Done | `Alt-F11` prepares the symbol and lists incoming and outgoing calls. |
 | Type Hierarchy | Done | `Alt-F10` lists supertypes and subtypes. |
 | Document Symbols | Done | `Mod-Shift-O`. |
-| Workspace Symbols | Done | `Mod-Shift-T`; currently lists all workspace symbols without a text query prompt. |
+| Workspace Symbols | Done | `Mod-Shift-T`; opens a panel with a text query box that re-queries `workspace/symbol` as you type and filters labels locally. |
 
 ### Tier 2 — Diagnostics and code quality
 
@@ -148,7 +147,7 @@ Remaining limits for this system:
 | --- | --- | --- |
 | Document links | Done | Server links are stored; Ctrl/Cmd-click opens the local target file. |
 | File references and connections between files | Done | Find References plus document links cover imports and linked files. |
-| Workspace-wide symbol search | Done | Workspace symbols panel; no free-text search box yet. |
+| Workspace-wide symbol search | Done | Workspace symbols panel with a free-text query box. |
 | Semantic relationships | Done | Call hierarchy and type hierarchy cover calls and inheritance; document links cover module links. |
 | Breadcrumb information | Done | The editor shows the document-symbol trail for the cursor line above the code. |
 | Document highlights | Done | Highlights follow the cursor and distinguish read/write kinds. |
@@ -171,7 +170,7 @@ Remaining limits for this system:
 | 1. Repository identity tracking | Done | Identities use `<login>/<name>`, with every copy tracked in `github/repos.json`. |
 | 2. Conflict management | Done | Manager pulls only fast-forward and reports conflicts with explicit resolutions. Deploy conflicts are also detected against a file-hash baseline. |
 | 3. Development environment recovery | Done | Startup warning with Restore/Discard; close warning; preserved copies. |
-| 4. Visual-code consistency | In progress | HTML/CSS round-trip works on save/debounce; React output and millisecond sync are not present. |
+| 4. Visual-code consistency | Done | Canvas, generated React component and preview share one design state. In-memory updates are immediate; disk writes settle within 15–20 ms. |
 | 5. Stable application protection | Done | No development command writes the installed app; native confirmations gate deploy and PR actions. |
 | GitHub Manager split | Done | `modules/github_manager.rs` and `src/modules/github-manager/`. |
 | Developer split | Done | `modules/dev_codespace.rs`, `dev_workspace.rs`, `github.rs`, and `src/modules/developer/`. |
@@ -186,36 +185,32 @@ Remaining limits for this system:
 | Remaining LSP gaps (linked editing, code lenses, server folding/selection ranges, breadcrumbs, workspace diagnostics) | Done | All five are implemented. Inline values still need DAP integration (not started). |
 | Cross-file code-action edits | Done | Foreign workspace edits are read and written through the guarded fs commands. Cross-file rename uses the same path. |
 | GUI verification of the visual/code loop | Not started | Requires a runnable build and manual interaction. |
-| Isolated dev window runtime | In progress | Isolated developer build exists; the in-process Developer window still shares the main app state. |
+| Isolated dev window runtime | Done | The Developer window runs in a separate process with its own data directory, config directory, keychain service, instance marker (no updater), no control server and a PID file for open-state checks. |
 | Review and commit `FilesMenu.tsx` context-menu fix | Done | The change stops the file browser's right-click event from reaching the desktop terminal menu. It is committed on its own. |
 
 ## 8. Verification for this pass
 
 - Frontend typecheck: pass (`pnpm check-types`).
 - Frontend lint: exit 0, 94 warnings and 1 info (unchanged from Phase 14).
-- Frontend tests: 205 files passed, 1 skipped file; 1521 passed, 1 skipped test
-  (`extended.test.ts` 21/21, `manager.test.ts` 6/6).
+- Frontend tests: 205 files passed, 1 skipped file; 1528 passed, 1 skipped test
+  (`design.test.ts` 13/13, `extended.test.ts` 23/23).
 - Frontend build: pass.
-- Size check: pass after raising the total client JS budget from 1560 KB to
-  1580 KB (measured 1.56 MB gzipped).
+- Size check: pass (total client JS 1.56 MB gzipped, budget 1580 KB).
 - Release script checks: 4/4 pass.
 - Rust (WSL): `cargo fmt --check` pass; `cargo test --locked` pass (tarex lib
-  459 passed, 1 ignored; integration suites passed);
-  `cargo clippy --all-targets --locked -- -D warnings` pass; focused
-  `github_manager::` 9/9 pass including the 3 new device-flow tests.
-- GUI was not run on any platform.
+  459 passed, 1 ignored; integration suites 29, 4, 2, 27, 3, 9, 7, 15, 10
+  passed); `cargo clippy --all-targets --locked -- -D warnings` pass.
+- GUI and the separate Developer process were not run on any platform.
 
 ## 9. Remaining limitations
 
-- GUI verification on Windows, macOS, and Linux is not done.
+- GUI verification on Windows, macOS, and Linux is not done, including the new
+  separate Developer process, live code/design sync, padding/alignment and the
+  workspace symbol query box.
 - GitHub device sign-in requires a user-supplied OAuth App client ID.
-- Workspace symbols have no text query box; workspace diagnostics depend on
-  server support.
+- Workspace diagnostics depend on server support.
 - Inline values need a debugger/DAP layer that does not exist yet.
-- The visual editor generates HTML/CSS, not React, and lacks padding and
-  alignment properties.
-- Code-to-design sync happens on file save, and graphical-to-code sync is
-  debounced, not millisecond-level.
-- The Developer window is not a separate application process.
+- The spawned Developer process uses the installed executable's bundle
+  identifier; the separate dev build in `dev_workspace.rs` has its own.
 - `FilesMenu.tsx` was committed from a reviewed working-tree change; the app
   was not run to verify the menu interaction visually.

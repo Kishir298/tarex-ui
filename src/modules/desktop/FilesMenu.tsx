@@ -65,6 +65,10 @@ export function FilesMenu({ files, actions, children }: { files: DesktopFiles; a
       }} onContextMenuCapture={e => {
         const row = (e.target as HTMLElement).closest<HTMLElement>("[data-file-path]");
         setTarget(row ? { path: row.dataset.filePath ?? "", base: row.dataset.fileBase ?? "", name: row.dataset.fileName ?? "", kind: row.dataset.fileKind ?? "file" } : null);
+      }} onContextMenu={e => {
+        // This file browser has its own context menu. Keep the desktop's
+        // terminal menu from opening for the same right-click.
+        e.stopPropagation();
       }}>{children}</div>
     </ContextMenuTrigger><ContextMenuContent className="rounded-sm border border-border text-xs">
       <ContextMenuItem disabled={!directory} onSelect={() => { if (directory) actions.onTerminal(directory); }}>Open in Terminal</ContextMenuItem>
